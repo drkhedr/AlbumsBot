@@ -75,14 +75,14 @@ curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | 
 
 The installer detects when your domain's DNS record is proxied by Cloudflare and configures Caddy for it: it serves both HTTP and HTTPS **without redirecting**, which is what caused the "too many redirects" error in Cloudflare's Flexible mode. If you installed before this fix, run the install command again to update the configuration.
 
-Then pick the SSL/TLS encryption mode in Cloudflare (dashboard → your domain → **SSL/TLS → Overview**):
+It works with Cloudflare's default **Automatic** SSL/TLS mode, so you can leave that setting alone: whichever mode Cloudflare picks (Flexible or Full), the server answers on both HTTP and HTTPS without redirecting, so there's no loop. If you prefer to choose the mode yourself (dashboard → your domain → **SSL/TLS → Overview**):
 
 | Cloudflare mode | Works? | Notes |
 |---|---|---|
-| **Full** | ✅ recommended | Traffic to your server is encrypted with a self-signed certificate Caddy creates. Nothing else to do. |
+| **Automatic** (default) | ✅ | Cloudflare checks your server and uses Full or Flexible; both work. |
+| **Full** | ✅ | Traffic to your server is encrypted with a self-signed certificate Caddy creates. Nothing else to do. |
 | **Full (strict)** | ✅ with an Origin Certificate | Create one in **SSL/TLS → Origin Server → Create Certificate**, save the certificate and private key on the server, then re-run the installer with `CF_ORIGIN_CERT=/root/cert.pem CF_ORIGIN_KEY=/root/key.pem`. Without it you'll get error 526. |
-| Flexible | ✅ but not recommended | Traffic between Cloudflare and your server is unencrypted. |
-| Automatic | ✅ | Cloudflare picks one of the above. |
+| Flexible | ✅ | Traffic between Cloudflare and your server is unencrypted. |
 
 ```bash
 # Full (strict) with a Cloudflare Origin Certificate:

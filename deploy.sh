@@ -20,7 +20,8 @@
 #                and then serves HTTP and HTTPS without redirects, which avoids "too many redirects".
 #   CF_ORIGIN_CERT, CF_ORIGIN_KEY
 #                paths to a Cloudflare Origin Certificate and key, for SSL/TLS mode "Full (strict)".
-#                Without them a self-signed origin certificate is used: pick "Full" in Cloudflare.
+#                Without them a self-signed origin certificate is used: Cloudflare's "Automatic",
+#                "Full" and "Flexible" modes all work.
 #
 # Re-running the same command updates the code and restarts the bot; your .env and database are kept.
 set -euo pipefail
@@ -237,7 +238,7 @@ if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
   echo "  Web app:  https://$DOMAIN/app/  (make sure DNS for $DOMAIN points here and ports 80/443 are open)"
   if [ "$CLOUDFLARE" = yes ]; then
     if [ "$TLS_LINE" = "tls internal" ]; then
-      echo "  Cloudflare: set SSL/TLS encryption mode to \"Full\" (not \"Full (strict)\"). For strict mode,"
+      echo "  Cloudflare: SSL/TLS mode \"Automatic\", \"Full\" or \"Flexible\" all work (not \"Full (strict)\"). For strict mode,"
       echo "              re-run with CF_ORIGIN_CERT=/path/cert.pem CF_ORIGIN_KEY=/path/key.pem (see README)."
     else
       echo "  Cloudflare: Origin Certificate installed; set SSL/TLS encryption mode to \"Full (strict)\"."
