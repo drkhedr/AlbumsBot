@@ -6,6 +6,7 @@ import html
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters.callback_data import CallbackData
 from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -13,6 +14,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from ..config import Config
 from ..db import Database
 from ..delivery import send_songs
+from ..i18n import LANGS, detect, get_lang, set_lang, t
 from ..links import parse_payload
 from ..keyboards import GetAlbum, GetSong, Nav, albums_kb, artists_kb, songs_kb, webapp_button
 
@@ -25,11 +27,11 @@ async def render_home(db: Database, config: Config, user_id: int, page: int = 0)
     if len(artists) == 1:
         return await render_artist(db, config, user_id, artists[0]["id"], page, single=True)
     if not artists:
-        text = "🎵 The library is empty for now. Check back soon!"
+        text = t("empty_library")
         if is_admin:
-            text += "\n\nYou're an admin: open the admin panel to add an artist."
+            text += "\n\n" + t("empty_library_admin")
         return text, artists_kb([], 0, config.webapp_url, is_admin)
-    return "🎤 <b>Choose an artist</b>", artists_kb(artists, page, config.webapp_url, is_admin)
+    return t("choose_artist"), artists_kb(artists, page, config.webapp_url, is_admin)
 
 
 async def render_artist(db: Database, config: Config, user_id: int, artist_id: int, page: int = 0,
@@ -43,7 +45,7 @@ async def render_artist(db: Database, config: Config, user_id: int, artist_id: i
     text = f"🎤 <b>{html.escape(artist['name'])}</b>"
     if artist.get("bio"):
         text += f"\n{html.escape(artist['bio'])}"
-    text += "\n\n💿 Choose an album:" if albums else "\n\nNo albums yet."
+    text += "\n\n" + (t("choose_album") if albums else t("no_albums"))
     return text, albums_kb(artist, albums, page, show_back=not single, webapp_url=config.webapp_url,
                            is_admin=config.is_admin(user_id))
 
@@ -56,7 +58,7 @@ async def render_album(db: Database, config: Config, user_id: int, album_id: int
     songs = await db.list_songs(album_id)
     year = f" ({album['year']})" if album.get("year") else ""
     text = (f"💿 <b>{html.escape(album['title'])}</b>{year}\n🎤 {html.escape(album['artist_name'])}\n"
-            f"🎵 {len(songs)} songs\n\nTap a song to get it, or get the whole album.")
+            + t("album_info", n=len(songs)))
     return text, songs_kb(album, songs, page, webapp_url=config.webapp_url, is_admin=config.is_admin(user_id))
 
 
@@ -69,15 +71,28 @@ async def _show(cb: CallbackQuery, text: str, markup: InlineKeyboardMarkup) -> N
             await cb.message.answer(text, reply_markup=markup)
 
 
-START_MESSAGE_KEY = "start_message"
-DEFAULT_START_MESSAGE = ("👋 Hi {name}! Browse the albums below and tap a song to get it.\n"
-                         "You can also type a song or album name to search.")
+START_MESSAGE_KEY = "start_message"  # legacy single-language key; now start_message.<lang>
 
 
-async def start_text(db: Database, first_name: str | None) -> str:
+def start_message_key(lang: str) -> str:
+    return f"{START_MESSAGE_KEY}.{lang}"
+
+
+def default_start_message(lang: str | None = None) -> str:
+    return t("start_default", lang)
+
+
+async def start_template(db: Database, lang: str) -> tuple[str, bool]:
+    """(template, is_custom) for a language: its own custom text, an older single custom text, or the default."""
+    custom = await db.get_setting(start_message_key(lang)) or await db.get_setting(START_MESSAGE_KEY)
+    return (custom, True) if custom else (default_start_message(lang), False)
+
+
+async def start_text(db: Database, first_name: str | None, lang: str | None = None) -> str:
     """The admin-configurable /start greeting (HTML). ``{name}`` is replaced with the user's first name."""
-    template = await db.get_setting(START_MESSAGE_KEY) or DEFAULT_START_MESSAGE
-    return template.replace("{name}", html.escape(first_name or "there"))
+    lang = lang or get_lang()
+    template, _ = await start_template(db, lang)
+    return template.replace("{name}", html.escape(first_name or t("there", lang)))
 
 
 @router.message(CommandStart(deep_link=True))
@@ -91,7 +106,7 @@ async def start_deep_link(message: Message, command: CommandObject, db: Database
     if kind == "song":
         song = await db.get_song(item_id)
         if not song:
-            await message.answer("😕 This song is no longer available.")
+            await message.answer(t("song_gone"))
             return await start(message, db, config)
         await message.answer(f"🎵 <b>{html.escape(song['title'])}</b>\n💿 {html.escape(song['album_title'])} · "
                              f"🎤 {html.escape(song['artist_name'])}")
@@ -102,7 +117,7 @@ async def start_deep_link(message: Message, command: CommandObject, db: Database
     else:
         result = await render_artist(db, config, uid, item_id) if await db.get_artist(item_id) else None
     if result is None:
-        await message.answer("😕 This link no longer works.")
+        await message.answer(t("link_gone"))
         return await start(message, db, config)
     await message.answer(result[0], reply_markup=result[1])
 
@@ -114,19 +129,43 @@ async def start(message: Message, db: Database, config: Config) -> None:
     try:
         await message.answer(f"{greeting}\n\n{text}", reply_markup=markup)
     except TelegramBadRequest:  # e.g. invalid HTML in a custom message: fall back to the default
-        default = DEFAULT_START_MESSAGE.replace("{name}", html.escape(message.from_user.first_name or "there"))
+        default = default_start_message().replace("{name}", html.escape(message.from_user.first_name or t("there")))
         await message.answer(f"{default}\n\n{text}", reply_markup=markup)
 
 
 @router.message(Command("help"))
 async def help_cmd(message: Message, config: Config) -> None:
-    lines = ["/start – browse artists and albums", "/search &lt;text&gt; – find songs and albums",
-             "Or just type a name to search."]
+    text = t("help")
     if config.is_admin(message.from_user.id):
-        lines += ["", "<b>Admin</b>", "/admin – admin panel (stats, add artists/albums/songs)",
-                  "/stats – quick statistics", "/backup – send me a database backup now",
-                  "/cancel – cancel the current admin action"]
-    await message.answer("\n".join(lines))
+        text += t("help_admin")
+    await message.answer(text)
+
+
+class SetLang(CallbackData, prefix="lang"):
+    lang: str  # "en" | "ar" | "auto"
+
+
+@router.message(Command("language", "lang"))
+async def language_cmd(message: Message) -> None:
+    current = get_lang()
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text=("✅ " if current == "en" else "") + "🇬🇧 English",
+                               callback_data=SetLang(lang="en").pack()),
+          InlineKeyboardButton(text=("✅ " if current == "ar" else "") + "🇪🇬 العربية",
+                               callback_data=SetLang(lang="ar").pack()))
+    b.row(InlineKeyboardButton(text=t("lang_auto"), callback_data=SetLang(lang="auto").pack()))
+    await message.answer(t("lang_prompt"), reply_markup=b.as_markup())
+
+
+@router.callback_query(SetLang.filter())
+async def set_language(cb: CallbackQuery, callback_data: SetLang, db: Database, config: Config) -> None:
+    choice = callback_data.lang if callback_data.lang in LANGS else None
+    await db.set_user_lang(cb.from_user.id, choice)
+    set_lang(detect(cb.from_user.language_code, choice))
+    await cb.message.edit_text(t("lang_set") if choice else t("lang_set_auto"))
+    await cb.answer()
+    text, markup = await render_home(db, config, cb.from_user.id)
+    await cb.message.answer(text, reply_markup=markup)
 
 
 @router.callback_query(F.data == "noop")
@@ -144,7 +183,7 @@ async def navigate(cb: CallbackQuery, callback_data: Nav, db: Database, config: 
     else:
         result = await render_album(db, config, uid, callback_data.id, callback_data.page)
         if result is None:
-            await cb.answer("This album no longer exists.", show_alert=True)
+            await cb.answer(t("album_gone"), show_alert=True)
             text, markup = await render_home(db, config, uid)
         else:
             text, markup = result
@@ -156,9 +195,9 @@ async def navigate(cb: CallbackQuery, callback_data: Nav, db: Database, config: 
 async def get_song(cb: CallbackQuery, callback_data: GetSong, db: Database, bot: Bot, config: Config) -> None:
     song = await db.get_song(callback_data.id)
     if not song:
-        await cb.answer("This song is no longer available.", show_alert=True)
+        await cb.answer(t("song_gone"), show_alert=True)
         return
-    await cb.answer(f"🎵 Sending {song['title']}…")
+    await cb.answer(t("sending_song", title=song["title"]))
     await send_songs(bot, db, cb.from_user.id, [song], source="bot", kind="song", protect=config.protect_content)
 
 
@@ -166,16 +205,16 @@ async def get_song(cb: CallbackQuery, callback_data: GetSong, db: Database, bot:
 async def get_album(cb: CallbackQuery, callback_data: GetAlbum, db: Database, bot: Bot, config: Config) -> None:
     songs = await db.list_songs(callback_data.id)
     if not songs:
-        await cb.answer("This album has no songs yet.", show_alert=True)
+        await cb.answer(t("album_empty"), show_alert=True)
         return
-    await cb.answer(f"⬇️ Sending {len(songs)} songs…")
+    await cb.answer(t("sending_songs", n=len(songs)))
     await send_songs(bot, db, cb.from_user.id, songs, source="bot", kind="album", protect=config.protect_content)
 
 
 async def _search(message: Message, query: str, db: Database, config: Config) -> None:
     query = query.strip()
     if len(query) < 2:
-        await message.answer("Type at least 2 characters to search.")
+        await message.answer(t("search_short"))
         return
     res = await db.search(query, limit=10)
     b = InlineKeyboardBuilder()
@@ -188,11 +227,11 @@ async def _search(message: Message, query: str, db: Database, config: Config) ->
         b.row(InlineKeyboardButton(text=f"🎵 {s['title']} – {s['album_title']}",
                                    callback_data=GetSong(id=s["id"]).pack()))
     if not any(res.values()):
-        await message.answer(f"Nothing found for “{html.escape(query)}”.")
+        await message.answer(t("search_none", q=html.escape(query)))
         return
     if btn := webapp_button(config.webapp_url):
         b.row(btn)
-    await message.answer(f"🔎 Results for “{html.escape(query)}”:", reply_markup=b.as_markup())
+    await message.answer(t("search_results", q=html.escape(query)), reply_markup=b.as_markup())
 
 
 @router.message(Command("search"))

@@ -10,6 +10,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputMedia
 
 from .db import Database
 from .keyboards import Nav
+from .i18n import t
 from .links import share_url
 
 MEDIA_GROUP_SIZE = 10  # Telegram's limit for one album message
@@ -31,8 +32,8 @@ async def _retry(coro_factory):
 def _song_markup(song: dict) -> InlineKeyboardMarkup | None:
     rows = []
     if url := share_url("song", song["id"], f"🎵 {song['title']}"):
-        rows.append([InlineKeyboardButton(text="🔗 Share this song", url=url)])
-    rows.append([InlineKeyboardButton(text="💿 Open album", callback_data=Nav(level="album", id=song["album_id"]).pack())])
+        rows.append([InlineKeyboardButton(text=t("btn_share_song"), url=url)])
+    rows.append([InlineKeyboardButton(text=t("btn_open_album"), callback_data=Nav(level="album", id=song["album_id"]).pack())])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -69,12 +70,12 @@ async def _send_share_note(bot: Bot, chat_id: int, songs: list[dict], kind: str,
     album_ids = list(dict.fromkeys(s["album_id"] for s in songs))
     rows = []
     for album_id in album_ids[:5]:
-        if url := share_url("album", album_id, "💿 Listen to this album"):
-            label = "🔗 Share this album" if len(album_ids) == 1 else f"🔗 Share album {len(rows) + 1}"
+        if url := share_url("album", album_id, t("share_album_text")):
+            label = t("btn_share_this_album") if len(album_ids) == 1 else t("btn_share_album_n", n=len(rows) + 1)
             rows.append([InlineKeyboardButton(text=label, url=url)])
-    text = f"✅ Sent {len(songs)} songs."
+    text = t("sent_n", n=len(songs))
     if protect:
-        text += "\n🔒 These files can't be forwarded or saved. To share them, use the link below."
+        text += "\n" + t("protected_note")
     if rows or protect:
         await _retry(lambda: bot.send_message(chat_id, text, disable_notification=True,
                                                reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None))

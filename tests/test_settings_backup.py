@@ -23,14 +23,14 @@ async def test_multiple_artists_show_artist_list(db, config, bot, session, catal
 
 async def test_admin_edits_start_message(db, config, bot, session, catalog):
     dp = build_dispatcher(config, db)
-    await dp.feed_update(bot, cb_update(ADMIN_ID, AdminAct(action="start_msg").pack()))
+    await dp.feed_update(bot, cb_update(ADMIN_ID, AdminAct(action="start_msg", kind="en").pack()))
     await dp.feed_update(bot, msg_update(ADMIN_ID, "Welcome {name} to the official archive!"))
     await dp.feed_update(bot, msg_update(USER_ID, "/start"))
     start = session.of(SendMessage)[-1]
     assert start.text.startswith("Welcome U2000 to the official archive!")
     assert any("First Album" in b.text for b in buttons(start))  # albums still shown directly
 
-    await dp.feed_update(bot, cb_update(ADMIN_ID, AdminAct(action="start_msg").pack()))
+    await dp.feed_update(bot, cb_update(ADMIN_ID, AdminAct(action="start_msg", kind="en").pack()))
     await dp.feed_update(bot, msg_update(ADMIN_ID, "/reset"))
     await dp.feed_update(bot, msg_update(USER_ID, "/start"))
     assert session.of(SendMessage)[-1].text.startswith("👋 Hi U2000!")
@@ -60,13 +60,16 @@ async def test_admin_backup_command(db, config, bot, session):
 async def test_web_settings_and_backup(client, db, session):  # noqa: F811
     h = headers(ADMIN_ID)
     st = await (await client.get("/api/admin/settings", headers=h)).json()
-    assert st["start_message"] == st["default_start_message"]
-    r = await client.put("/api/admin/settings", headers=h, json={"start_message": "<b>Hello</b> {name}"})
+    assert st["start_messages"] == st["default_start_messages"]
+    r = await client.put("/api/admin/settings", headers=h, json={"lang": "ar", "start_message": "<b>أهلًا</b> {name}"})
     assert r.status == 200
     assert session.of(SendMessage)[-1].disable_notification is True  # preview
-    assert await db.get_setting("start_message") == "<b>Hello</b> {name}"
-    r = await client.put("/api/admin/settings", headers=h, json={"start_message": ""})
-    assert (await r.json())["reset"] and await db.get_setting("start_message") is None
+    assert await db.get_setting("start_message.ar") == "<b>أهلًا</b> {name}"
+    st = await (await client.get("/api/admin/settings", headers=h)).json()
+    assert st["start_messages"]["ar"] == "<b>أهلًا</b> {name}"
+    assert st["start_messages"]["en"] == st["default_start_messages"]["en"]
+    r = await client.put("/api/admin/settings", headers=h, json={"lang": "ar", "start_message": ""})
+    assert (await r.json())["reset"] and await db.get_setting("start_message.ar") is None
 
     assert (await client.post("/api/admin/backup", headers=h)).status == 200
     assert session.of(SendDocument)[-1].chat_id == ADMIN_ID

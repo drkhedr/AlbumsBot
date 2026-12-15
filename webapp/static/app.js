@@ -3,6 +3,7 @@
 (() => {
   "use strict";
   const tg = window.Telegram?.WebApp;
+  const { T } = window.I18N;
   const $ = (sel, root = document) => root.querySelector(sel);
   const view = $("#view");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -25,18 +26,39 @@
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
       showSessionError(data);
-      throw Object.assign(new Error(data.error || "Unauthorized"), { session: true });
+      throw Object.assign(new Error(data.error || T("unauthorized")), { session: true });
     }
-    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    if (!res.ok) throw new Error(data.error || T("request_failed", { status: res.status }));
     return data;
   }
 
   // An expired or invalid session can't be fixed from inside the page: ask the user to reopen the app.
   function showSessionError(data) {
     setMainButton(null);
-    view.innerHTML = `<div class="empty">🔒 ${esc(data.error || "Please reopen the app from the bot.")}
-      ${tg?.close ? `<br><br><button class="btn" id="close-app">Close app</button>` : ""}</div>`;
+    if (!tg?.initData) return showOutsideTelegram();
+    view.innerHTML = `<div class="empty">🔒 ${esc(data.error || T("reopen"))}
+      ${tg?.close ? `<br><br><button class="btn" id="close-app">${T("close_app")}</button>` : ""}</div>`;
     $("#close-app")?.addEventListener("click", () => tg.close());
+  }
+
+  // Opened in a normal browser (no Telegram login data): point people to the bot instead of an error.
+  async function showOutsideTelegram() {
+    $("#tabs").hidden = true;
+    $(".search").hidden = true;
+    let bot = null;
+    try { bot = (await (await fetch("/api/public/bot")).json()).bot_username; } catch (e) { /* offline */ }
+    // Keep a shared item: ?song=12 → t.me/<bot>?start=song_12
+    const qs = new URLSearchParams(location.search);
+    const kind = ["song", "album", "artist"].find((k) => /^\d+$/.test(qs.get(k) || ""));
+    const link = bot ? `https://t.me/${encodeURIComponent(bot)}${kind ? `?start=${kind}_${qs.get(kind)}` : ""}` : null;
+    view.innerHTML = `<div class="landing">
+      <div class="landing-icon">🎵</div>
+      <h1>${T("outside_title")}</h1>
+      <p class="sub">${T("outside_text")}</p>
+      ${link ? `<a class="btn block" href="${esc(link)}">${T("outside_open", { bot: esc("@" + bot) })}</a>
+        <p class="sub small">${T("outside_search", { bot: esc("@" + bot) })}</p>`
+        : `<p class="sub">${T("outside_menu")}</p>`}
+    </div>`;
   }
 
   // ---- UI helpers ----------------------------------------------------------------
@@ -53,8 +75,8 @@
                : `<div class="${cls}">${initials(item.title || item.name)}</div>`;
   };
   const fmtDur = (s) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "");
-  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-  const loading = () => (view.innerHTML = `<div class="empty">Loading…</div>`);
+  const plural = (n, w) => T(`n_${w}`, { n });
+  const loading = () => (view.innerHTML = `<div class="empty">${T("loading")}</div>`);
 
   function confirmBox(message) {
     return new Promise((resolve) => {
@@ -106,7 +128,7 @@
     haptic();
     if (tg?.openTelegramLink && tg.initData) tg.openTelegramLink(url);
     else if (navigator.share) navigator.share({ url: link, text }).catch(() => {});
-    else { navigator.clipboard?.writeText(link); toast("Link copied"); }
+    else { navigator.clipboard?.writeText(link); toast(T("link_copied")); }
   }
 
   async function sendSongs(payload, label) {
@@ -114,7 +136,7 @@
       tg?.MainButton?.showProgress?.();
       const r = await api("/api/send", { method: "POST", body: payload });
       notify("success");
-      toast(`✅ Sent ${plural(r.sent, "song")} ${label ? `from ${label} ` : ""}to your chat`);
+      toast(T("sent", { n: r.sent, from: label }));
       state.selSongs.clear(); state.selAlbums.clear();
       rerender();
     } catch (e) { notify("error"); toast(e.message); }
@@ -149,10 +171,10 @@
     const artists = await api("/api/artists");
     if (artists.length === 1) return go("artist", { id: artists[0].id, single: true }, true);
     if (!artists.length) {
-      view.innerHTML = `<div class="empty">🎵 The library is empty for now.${state.isAdmin ? "<br>Use the Admin tab to add an artist." : ""}</div>`;
+      view.innerHTML = `<div class="empty">${T("empty_library")}${state.isAdmin ? "<br>" + T("empty_library_admin") : ""}</div>`;
       return;
     }
-    view.innerHTML = `<h1>Artists</h1><p class="sub">${plural(artists.length, "artist")}</p>
+    view.innerHTML = `<h1>${T("artists")}</h1><p class="sub">${plural(artists.length, "artist")}</p>
       <div class="grid">${artists.map((a) => `<div class="card" data-id="${a.id}">${cover("artist", a)}
         <div class="meta"><div class="title">${esc(a.name)}</div><div class="hint">${plural(a.album_count, "album")}</div></div></div>`).join("")}</div>`;
     view.querySelectorAll(".card").forEach((c) => (c.onclick = () => { haptic(); go("artist", { id: +c.dataset.id }); }));
@@ -166,13 +188,13 @@
     const a = state.current.data;
     const sel = state.selAlbums;
     view.innerHTML = `<h1>${esc(a.name)}</h1>${a.bio ? `<p class="sub">${esc(a.bio)}</p>` : ""}
-      <p class="sub">${plural(a.albums.length, "album")} · tap to open, use ○ to select several</p>
+      <p class="sub">${plural(a.albums.length, "album")} · ${T("albums_hint")}</p>
       ${a.albums.length ? `<div class="grid">${a.albums.map((al) => `
         <div class="card ${sel.has(al.id) ? "selected" : ""}" data-id="${al.id}">
-          ${cover("album", al)}<button class="check" data-check="${al.id}" aria-label="Select">${sel.has(al.id) ? "✓" : ""}</button>
+          ${cover("album", al)}<button class="check" data-check="${al.id}" aria-label="${T("select")}">${sel.has(al.id) ? "✓" : ""}</button>
           <div class="meta"><div class="title">${esc(al.title)}</div>
           <div class="hint">${al.year ? al.year + " · " : ""}${plural(al.song_count, "song")}</div></div></div>`).join("")}</div>`
-        : `<div class="empty">No albums yet.</div>`}`;
+        : `<div class="empty">${T("no_albums")}</div>`}`;
     view.querySelectorAll(".card").forEach((c) => (c.onclick = (e) => {
       const id2 = +c.dataset.id;
       if (e.target.closest("[data-check]")) {
@@ -182,7 +204,7 @@
     }));
     if (sel.size) {
       const n = a.albums.filter((al) => sel.has(al.id)).reduce((t, al) => t + al.song_count, 0);
-      setMainButton(`GET ${plural(sel.size, "ALBUM").toUpperCase()} (${n} SONGS)`,
+      setMainButton(T("get_albums", { albums: sel.size, songs: n }),
         () => sendSongs({ album_ids: [...sel] }));
     }
   }
@@ -198,26 +220,26 @@
     view.innerHTML = `
       <div class="album-head">${cover("album", al)}<div>
         <h1>${esc(al.title)}</h1><p class="sub">${esc(al.artist_name)}${al.year ? " · " + al.year : ""}<br>${plural(al.songs.length, "song")}</p>
-        <div class="row">${al.songs.length ? `<button class="btn" id="get-all">⬇️ Get all songs</button>` : ""}
-        ${state.botUsername ? `<button class="btn ghost" id="share-album" aria-label="Share album">🔗 Share</button>` : ""}</div>
+        <div class="row">${al.songs.length ? `<button class="btn" id="get-all">${T("get_all_songs")}</button>` : ""}
+        ${state.botUsername ? `<button class="btn ghost" id="share-album" aria-label="${T("share_album")}">${T("share")}</button>` : ""}</div>
       </div></div>
       ${al.songs.length ? `<div class="row" style="justify-content:space-between;margin:0 4px 6px">
-          <h2 style="margin:8px 2px">Songs</h2>
-          <button class="crumbs" id="toggle-all">${sel.size === al.songs.length ? "Clear selection" : "Select all"}</button></div>
+          <h2 style="margin:8px 2px">${T("songs")}</h2>
+          <button class="crumbs" id="toggle-all">${sel.size === al.songs.length ? T("clear_selection") : T("select_all")}</button></div>
         <div class="list">${al.songs.map((s) => `
           <div class="item${state.focusSong === s.id ? " focus" : ""}" data-id="${s.id}">
             <div class="box ${sel.has(s.id) ? "on" : ""}">${sel.has(s.id) ? "✓" : ""}</div>
             <div class="no">${s.track_no}</div>
             <div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${fmtDur(s.duration)}</div></div>
-            ${admin ? `<button class="icon" data-edit="${s.id}" aria-label="Edit">✏️</button>` : ""}
-            ${state.botUsername ? `<button class="icon" data-share="${s.id}" aria-label="Share song">🔗</button>` : ""}
-            <button class="icon" data-get="${s.id}" aria-label="Get song">⬇️</button>
+            ${admin ? `<button class="icon" data-edit="${s.id}" aria-label="${T("edit")}">✏️</button>` : ""}
+            ${state.botUsername ? `<button class="icon" data-share="${s.id}" aria-label="${T("share_song")}">🔗</button>` : ""}
+            <button class="icon" data-get="${s.id}" aria-label="${T("get_song")}">⬇️</button>
           </div>`).join("")}</div>`
-        : `<div class="empty">No songs in this album yet.</div>`}
+        : `<div class="empty">${T("no_songs")}</div>`}
       ${admin ? `<div class="row" style="margin-top:14px">
-          <button class="btn ghost" id="adm-add">➕ Add songs</button>
-          <button class="btn ghost" id="adm-edit">✏️ Edit album</button>
-          <button class="btn danger" id="adm-del">Delete album</button></div>` : ""}`;
+          <button class="btn ghost" id="adm-add">${T("add_songs")}</button>
+          <button class="btn ghost" id="adm-edit">${T("edit_album")}</button>
+          <button class="btn danger" id="adm-del">${T("delete_album")}</button></div>` : ""}`;
 
     $("#get-all")?.addEventListener("click", () => sendSongs({ album_ids: [al.id] }, al.title));
     $("#share-album")?.addEventListener("click", () => share("album", al.id, `💿 ${al.title} – ${al.artist_name}`));
@@ -243,12 +265,12 @@
       $("#adm-add").onclick = () => { state.tab = "admin"; adminState.section = "songs"; adminState.albumId = al.id; adminState.artistId = al.artist_id; syncTabs(); render(); };
       $("#adm-edit").onclick = () => editAlbum(al);
       $("#adm-del").onclick = async () => {
-        if (!(await confirmBox(`Delete album “${al.title}” and all its songs?`))) return;
-        await api(`/api/admin/albums/${al.id}`, { method: "DELETE" }); toast("Album deleted"); back();
+        if (!(await confirmBox(T("confirm_delete_album", { title: al.title })))) return;
+        await api(`/api/admin/albums/${al.id}`, { method: "DELETE" }); toast(T("album_deleted")); back();
       };
     }
-    if (sel.size) setMainButton(`SEND ${sel.size} SELECTED`, () => sendSongs({ song_ids: [...sel] }));
-    else if (al.songs.length) setMainButton(`GET ALL ${al.songs.length} SONGS`, () => sendSongs({ album_ids: [al.id] }, al.title));
+    if (sel.size) setMainButton(T("send_selected", { n: sel.size }), () => sendSongs({ song_ids: [...sel] }));
+    else if (al.songs.length) setMainButton(T("get_all_n", { n: al.songs.length }), () => sendSongs({ album_ids: [al.id] }, al.title));
   }
 
   async function renderSearch({ q }) {
@@ -256,10 +278,10 @@
     const r = await api(`/api/search?q=${encodeURIComponent(q)}`);
     const section = (title, items, html) => (items.length ? `<h2>${title}</h2><div class="list">${items.map(html).join("")}</div>` : "");
     const total = r.artists.length + r.albums.length + r.songs.length;
-    view.innerHTML = total ? section("Artists", r.artists, (a) => `<div class="item" data-go="artist" data-id="${a.id}">🎤<div class="grow">${esc(a.name)}</div></div>`)
-      + section("Albums", r.albums, (a) => `<div class="item" data-go="album" data-id="${a.id}">💿<div class="grow"><div class="name">${esc(a.title)}</div><div class="hint">${esc(a.artist_name)}</div></div></div>`)
-      + section("Songs", r.songs, (s) => `<div class="item" data-song="${s.id}">🎵<div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${esc(s.artist_name)} · ${esc(s.album_title)}</div></div><button class="icon" aria-label="Get">⬇️</button></div>`)
-      : `<div class="empty">Nothing found for “${esc(q)}”.</div>`;
+    view.innerHTML = total ? section(T("search_artists"), r.artists, (a) => `<div class="item" data-go="artist" data-id="${a.id}">🎤<div class="grow">${esc(a.name)}</div></div>`)
+      + section(T("search_albums"), r.albums, (a) => `<div class="item" data-go="album" data-id="${a.id}">💿<div class="grow"><div class="name">${esc(a.title)}</div><div class="hint">${esc(a.artist_name)}</div></div></div>`)
+      + section(T("search_songs"), r.songs, (s) => `<div class="item" data-song="${s.id}">🎵<div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${esc(s.artist_name)} · ${esc(s.album_title)}</div></div><button class="icon" aria-label="${T("get_song")}">⬇️</button></div>`)
+      : `<div class="empty">${T("nothing_found", { q: esc(q) })}</div>`;
     view.querySelectorAll("[data-go]").forEach((el) => (el.onclick = () => go(el.dataset.go, { id: +el.dataset.id })));
     view.querySelectorAll("[data-song]").forEach((el) => (el.onclick = () => sendSongs({ song_ids: [+el.dataset.song] })));
   }
@@ -268,34 +290,35 @@
   const adminState = { section: "stats", artistId: null, albumId: null };
 
   async function editSong(s) {
-    const fd = await modalForm("Edit song", [
-      { name: "title", label: "Title", value: s.title },
-      { name: "track_no", label: "Track number", value: s.track_no, type: "number" },
+    const fd = await modalForm(T("edit_song"), [
+      { name: "title", label: T("title"), value: s.title },
+      { name: "track_no", label: T("track_no"), value: s.track_no, type: "number" },
     ]);
     if (!fd) return;
     await api(`/api/admin/songs/${s.id}`, { method: "PATCH", body: Object.fromEntries(fd) });
-    toast("Saved"); render();
+    toast(T("saved")); render();
   }
 
   async function editAlbum(al) {
-    const fd = await modalForm("Edit album", [
-      { name: "title", label: "Title", value: al.title },
-      { name: "year", label: "Year", value: al.year || "", type: "number" },
-      { name: "cover", label: "New cover (optional)", type: "file", accept: "image/*" },
+    const fd = await modalForm(T("edit_album").replace("✏️ ", ""), [
+      { name: "title", label: T("title"), value: al.title },
+      { name: "year", label: T("year"), value: al.year || "", type: "number" },
+      { name: "cover", label: T("new_cover"), type: "file", accept: "image/*" },
     ]);
     if (!fd) return;
     if (!fd.get("cover")?.size) fd.delete("cover");
     await api(`/api/admin/albums/${al.id}`, { method: "PATCH", body: fd });
-    toast("Saved"); render();
+    toast(T("saved")); render();
   }
 
   async function renderAdmin() {
-    const sections = { stats: "📊 Stats", artist: "➕ Artist", album: "➕ Album", songs: "➕ Songs", manage: "🗂 Manage", settings: "⚙️ Settings" };
+    const sections = { stats: T("sec_stats"), artist: T("sec_artist"), album: T("sec_album"), songs: T("sec_songs"),
+      manage: T("sec_manage"), settings: T("sec_settings") };
     view.innerHTML = `<div class="segmented">${Object.entries(sections).map(([k, v]) =>
       `<button data-sec="${k}" class="${adminState.section === k ? "active" : ""}">${v}</button>`).join("")}</div><div id="admin-body"></div>`;
     view.querySelectorAll("[data-sec]").forEach((b) => (b.onclick = () => { adminState.section = b.dataset.sec; renderAdmin(); }));
     const body = $("#admin-body");
-    body.innerHTML = `<div class="empty">Loading…</div>`;
+    body.innerHTML = `<div class="empty">${T("loading")}</div>`;
     try {
       await { stats: adminStats, artist: adminArtist, album: adminAlbum, songs: adminSongs, manage: adminManage, settings: adminSettings }[adminState.section](body);
     } catch (e) { if (!e.session) body.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
@@ -308,36 +331,36 @@
     for (let i = 13; i >= 0; i--) { const d = new Date(Date.now() - i * 864e5); days.push(d.toISOString().slice(0, 10)); }
     const byDay = Object.fromEntries(s.daily.map((d) => [d.day, d.downloads]));
     const max = Math.max(1, ...days.map((d) => byDay[d] || 0));
-    const top = (rows, f) => rows.length ? `<div class="list">${rows.map((r, i) => `<div class="item"><div class="no">${i + 1}</div><div class="grow"><div class="name">${f(r)}</div></div><b>${r.downloads}</b></div>`).join("")}</div>` : `<div class="empty">No downloads yet.</div>`;
+    const top = (rows, f) => rows.length ? `<div class="list">${rows.map((r, i) => `<div class="item"><div class="no">${i + 1}</div><div class="grow"><div class="name">${f(r)}</div></div><b>${r.downloads}</b></div>`).join("")}</div>` : `<div class="empty">${T("no_downloads")}</div>`;
     const name = (u) => esc([u.first_name, u.last_name].filter(Boolean).join(" ") || u.id) + (u.username ? ` <span class="hint">@${esc(u.username)}</span>` : "");
     body.innerHTML = `
-      <h2>Users</h2><div class="stats">
-        ${stat(s.users.total, "Total users")}${stat(s.users.active_7d, "Active, 7 days")}
-        ${stat(s.users.new_today, "New today")}${stat(s.users.new_7d, "New, 7 days")}</div>
-      <h2>Songs delivered</h2><div class="stats">
-        ${stat(s.downloads.total, "All time")}${stat(s.downloads.last_7d, "Last 7 days")}
-        ${stat(s.downloads.via_bot, "Via chat buttons")}${stat(s.downloads.via_webapp, "Via app")}</div>
-      <h2>Downloads, last 14 days</h2>
+      <h2>${T("users")}</h2><div class="stats">
+        ${stat(s.users.total, T("total_users"))}${stat(s.users.active_7d, T("active_7d"))}
+        ${stat(s.users.new_today, T("new_today"))}${stat(s.users.new_7d, T("new_7d"))}</div>
+      <h2>${T("delivered")}</h2><div class="stats">
+        ${stat(s.downloads.total, T("all_time"))}${stat(s.downloads.last_7d, T("last_7d"))}
+        ${stat(s.downloads.via_bot, T("via_bot"))}${stat(s.downloads.via_webapp, T("via_app"))}</div>
+      <h2>${T("daily")}</h2>
       <div class="bars" style="margin-bottom:22px">${days.map((d) => `<div title="${d}: ${byDay[d] || 0}" style="height:${((byDay[d] || 0) / max) * 100}%"><span>${d.slice(8)}</span></div>`).join("")}</div>
-      <h2>Library</h2><div class="stats">${stat(s.catalog.artists, "Artists")}${stat(s.catalog.albums, "Albums")}${stat(s.catalog.songs, "Songs")}${stat(s.downloads.full_albums, "Full-album requests")}</div>
-      <h2>Top songs</h2>${top(s.top_songs, (r) => `${esc(r.title)} <span class="hint">· ${esc(r.artist_name)}</span>`)}
-      <h2>Top albums</h2>${top(s.top_albums, (r) => `${esc(r.title)} <span class="hint">· ${esc(r.artist_name)}</span>`)}
-      <h2>Recent users</h2><div class="list">${s.recent_users.map((u) => `<div class="item"><div class="grow"><div class="name">${name(u)}</div>
-        <div class="hint">joined ${esc(u.joined_at.slice(0, 10))} · last seen ${esc(u.last_seen.slice(0, 16))}</div></div><b>${u.downloads}</b></div>`).join("") || `<div class="empty">No users yet.</div>`}</div>`;
+      <h2>${T("library")}</h2><div class="stats">${stat(s.catalog.artists, T("st_artists"))}${stat(s.catalog.albums, T("st_albums"))}${stat(s.catalog.songs, T("st_songs"))}${stat(s.downloads.full_albums, T("full_albums"))}</div>
+      <h2>${T("top_songs")}</h2>${top(s.top_songs, (r) => `${esc(r.title)} <span class="hint">· ${esc(r.artist_name)}</span>`)}
+      <h2>${T("top_albums")}</h2>${top(s.top_albums, (r) => `${esc(r.title)} <span class="hint">· ${esc(r.artist_name)}</span>`)}
+      <h2>${T("recent_users")}</h2><div class="list">${s.recent_users.map((u) => `<div class="item"><div class="grow"><div class="name">${name(u)}</div>
+        <div class="hint">${T("joined", { d: esc(u.joined_at.slice(0, 10)), s: esc(u.last_seen.slice(0, 16)) })}</div></div><b>${u.downloads}</b></div>`).join("") || `<div class="empty">${T("no_users")}</div>`}</div>`;
   }
 
   async function adminArtist(body) {
     body.innerHTML = `<form class="form" id="f">
-      <label>Name<input name="name" required maxlength="200"></label>
-      <label>Bio (optional)<textarea name="bio" rows="2"></textarea></label>
-      <label>Photo (optional)<input name="photo" type="file" accept="image/*"></label>
-      <button class="btn">Add artist</button></form>`;
+      <label>${T("name")}<input name="name" required maxlength="200"></label>
+      <label>${T("bio_opt")}<textarea name="bio" rows="2"></textarea></label>
+      <label>${T("photo_opt")}<input name="photo" type="file" accept="image/*"></label>
+      <button class="btn">${T("add_artist")}</button></form>`;
     $("#f").onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target); if (!fd.get("photo")?.size) fd.delete("photo");
       const btn = e.target.querySelector("button"); btn.disabled = true;
       try { const r = await api("/api/admin/artists", { method: "POST", body: fd });
-        notify("success"); toast("Artist added"); adminState.artistId = r.id; adminState.section = "album"; renderAdmin();
+        notify("success"); toast(T("artist_added")); adminState.artistId = r.id; adminState.section = "album"; renderAdmin();
       } catch (err) { toast(err.message); btn.disabled = false; }
     };
   }
@@ -350,19 +373,19 @@
 
   async function adminAlbum(body) {
     const { artists, html } = await artistOptions(adminState.artistId);
-    if (!artists.length) { body.innerHTML = `<div class="empty">Add an artist first.</div>`; return; }
+    if (!artists.length) { body.innerHTML = `<div class="empty">${T("add_artist_first")}</div>`; return; }
     body.innerHTML = `<form class="form" id="f">
-      <label>Artist<select name="artist_id">${html}</select></label>
-      <label>Album title<input name="title" required maxlength="200"></label>
-      <label>Year (optional)<input name="year" type="number" min="1900" max="2100"></label>
-      <label>Cover (optional)<input name="cover" type="file" accept="image/*"></label>
-      <button class="btn">Create album</button></form>`;
+      <label>${T("artist")}<select name="artist_id">${html}</select></label>
+      <label>${T("album_title")}<input name="title" required maxlength="200"></label>
+      <label>${T("year_opt")}<input name="year" type="number" min="1900" max="2100"></label>
+      <label>${T("cover_opt")}<input name="cover" type="file" accept="image/*"></label>
+      <button class="btn">${T("create_album")}</button></form>`;
     $("#f").onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target); if (!fd.get("cover")?.size) fd.delete("cover");
       const btn = e.target.querySelector("button"); btn.disabled = true;
       try { const r = await api("/api/admin/albums", { method: "POST", body: fd });
-        notify("success"); toast("Album created, now add songs");
+        notify("success"); toast(T("album_created"));
         adminState.artistId = +fd.get("artist_id"); adminState.albumId = r.id; adminState.section = "songs"; renderAdmin();
       } catch (err) { toast(err.message); btn.disabled = false; }
     };
@@ -370,18 +393,18 @@
 
   async function adminSongs(body) {
     const { artists, selected, html } = await artistOptions(adminState.artistId);
-    if (!artists.length) { body.innerHTML = `<div class="empty">Add an artist and an album first.</div>`; return; }
+    if (!artists.length) { body.innerHTML = `<div class="empty">${T("add_artist_album_first")}</div>`; return; }
     adminState.artistId = selected;
     const artist = await api(`/api/artists/${selected}`);
     if (!artist.albums.some((a) => a.id === adminState.albumId)) adminState.albumId = artist.albums[0]?.id ?? null;
     body.innerHTML = `<form class="form" id="f">
-      <label>Artist<select id="artist">${html}</select></label>
-      ${artist.albums.length ? `<label>Album<select name="album_id" id="album">${artist.albums.map((a) =>
+      <label>${T("artist")}<select id="artist">${html}</select></label>
+      ${artist.albums.length ? `<label>${T("album")}<select name="album_id" id="album">${artist.albums.map((a) =>
         `<option value="${a.id}" ${a.id === adminState.albumId ? "selected" : ""}>${esc(a.title)} (${a.song_count})</option>`).join("")}</select></label>
-      <label>Audio files (pick several; titles come from file names, in this order)<input id="files" type="file" accept="audio/*" multiple required></label>
-      <button class="btn">Upload</button><div class="progress" id="progress"></div>`
-      : `<div class="empty">This artist has no albums. Create one in “➕ Album”.</div>`}</form>
-      <p class="sub" style="margin-top:10px">Files up to 50 MB each. Tip: you can also send audio files to the bot in chat with /admin → ➕ Songs.</p>`;
+      <label>${T("audio_files")}<input id="files" type="file" accept="audio/*" multiple required></label>
+      <button class="btn">${T("upload")}</button><div class="progress" id="progress"></div>`
+      : `<div class="empty">${T("no_albums_create")}</div>`}</form>
+      <p class="sub" style="margin-top:10px">${T("upload_tip")}</p>`;
     $("#artist").onchange = (e) => { adminState.artistId = +e.target.value; adminState.albumId = null; renderAdmin(); };
     $("#album")?.addEventListener("change", (e) => (adminState.albumId = +e.target.value));
     const form = $("#f");
@@ -398,30 +421,30 @@
         prog.textContent = log.join("\n");
       }
       notify("success"); btn.disabled = false; $("#files").value = "";
-      prog.textContent = log.join("\n") + `\n\nDone: ${log.filter((l) => l.startsWith("✅")).length}/${files.length} uploaded.`;
+      prog.textContent = log.join("\n") + "\n\n" + T("upload_done", { ok: log.filter((l) => l.startsWith("✅")).length, n: files.length });
     };
   }
 
   async function adminManage(body) {
     const { artists, selected, html } = await artistOptions(adminState.artistId);
-    if (!artists.length) { body.innerHTML = `<div class="empty">Nothing to manage yet.</div>`; return; }
+    if (!artists.length) { body.innerHTML = `<div class="empty">${T("nothing_manage")}</div>`; return; }
     adminState.artistId = selected;
     const a = await api(`/api/artists/${selected}`);
-    body.innerHTML = `<div class="form"><label>Artist<select id="artist">${html}</select></label>
-      <div class="row"><button class="btn ghost" id="ren">✏️ Edit artist</button><button class="btn danger" id="del">Delete artist</button></div></div>
-      <h2>Albums</h2>${a.albums.length ? `<div class="list">${a.albums.map((al) => `<div class="item" data-id="${al.id}">
+    body.innerHTML = `<div class="form"><label>${T("artist")}<select id="artist">${html}</select></label>
+      <div class="row"><button class="btn ghost" id="ren">${T("edit_artist")}</button><button class="btn danger" id="del">${T("delete_artist")}</button></div></div>
+      <h2>${T("albums")}</h2>${a.albums.length ? `<div class="list">${a.albums.map((al) => `<div class="item" data-id="${al.id}">
         <div class="grow"><div class="name">${esc(al.title)}</div><div class="hint">${al.year || ""} ${plural(al.song_count, "song")}</div></div>
-        <button class="icon" data-open aria-label="Open">›</button></div>`).join("")}</div>` : `<div class="empty">No albums.</div>`}`;
+        <button class="icon" data-open aria-label="${T("open")}">›</button></div>`).join("")}</div>` : `<div class="empty">${T("no_albums")}</div>`}`;
     $("#artist").onchange = (e) => { adminState.artistId = +e.target.value; renderAdmin(); };
     $("#ren").onclick = async () => {
-      const fd = await modalForm("Edit artist", [{ name: "name", label: "Name", value: a.name }, { name: "bio", label: "Bio", value: a.bio || "" },
-        { name: "photo", label: "New photo (optional)", type: "file", accept: "image/*" }]);
+      const fd = await modalForm(T("edit_artist").replace("✏️ ", ""), [{ name: "name", label: T("name"), value: a.name }, { name: "bio", label: T("bio"), value: a.bio || "" },
+        { name: "photo", label: T("new_photo"), type: "file", accept: "image/*" }]);
       if (!fd) return; if (!fd.get("photo")?.size) fd.delete("photo");
-      await api(`/api/admin/artists/${a.id}`, { method: "PATCH", body: fd }); toast("Saved"); renderAdmin();
+      await api(`/api/admin/artists/${a.id}`, { method: "PATCH", body: fd }); toast(T("saved")); renderAdmin();
     };
     $("#del").onclick = async () => {
-      if (!(await confirmBox(`Delete “${a.name}” with all albums and songs?`))) return;
-      await api(`/api/admin/artists/${a.id}`, { method: "DELETE" }); adminState.artistId = null; toast("Deleted"); renderAdmin();
+      if (!(await confirmBox(T("confirm_delete_artist", { name: a.name })))) return;
+      await api(`/api/admin/artists/${a.id}`, { method: "DELETE" }); adminState.artistId = null; toast(T("deleted")); renderAdmin();
     };
     body.querySelectorAll(".item").forEach((row) => (row.onclick = () => {
       state.tab = "library"; syncTabs(); state.stack = [{ name: "home", params: {} }]; go("album", { id: +row.dataset.id });
@@ -430,33 +453,49 @@
 
   async function adminSettings(body) {
     const st = await api("/api/admin/settings");
-    const last = st.last_backup_at ? new Date(st.last_backup_at * 1000).toLocaleString() : "never";
-    const every = st.backup_interval_hours > 0 ? `every ${st.backup_interval_hours} h` : "turned off";
-    body.innerHTML = `<form class="form" id="f">
-      <label>Start message (shown on /start, above the album buttons)
-        <textarea name="start_message" rows="6" maxlength="3500">${esc(st.start_message)}</textarea></label>
-      <p class="hint" style="margin:0;font-size:13px;color:var(--hint)">Use {name} for the user's first name.
-        Telegram HTML works: &lt;b&gt;bold&lt;/b&gt;, &lt;i&gt;italic&lt;/i&gt;, &lt;a href="…"&gt;link&lt;/a&gt;.
-        A preview is sent to your chat when you save.</p>
-      <div class="row"><button class="btn">Save</button><button type="button" class="btn ghost" id="reset">Reset to default</button></div>
-    </form>
-    <h2>Backups</h2>
-    <div class="form"><div>The database is sent to all admins silently (no sound) ${esc(every)}.<br>
-      <span style="color:var(--hint)">Last backup: ${esc(last)}</span></div>
-      <button class="btn ghost" id="backup">🗄 Send me a backup now</button></div>`;
-    const save = async (text) => {
-      try { const r = await api("/api/admin/settings", { method: "PUT", body: { start_message: text } });
-        notify("success"); toast(r.reset ? "Reset to default" : "Saved, preview sent to your chat"); renderAdmin();
+    const last = st.last_backup_at ? new Date(st.last_backup_at * 1000).toLocaleString() : T("never");
+    const every = T("backup_every", { h: st.backup_interval_hours });
+    const form = (lang) => `<form class="form" data-lang="${lang}">
+      <label>${T("start_message", { lang: lang === "ar" ? "العربية" : "English" })}
+        <textarea name="start_message" rows="5" maxlength="3500" dir="${lang === "ar" ? "rtl" : "ltr"}">${esc(st.start_messages[lang])}</textarea></label>
+      <div class="row"><button class="btn">${T("save")}</button><button type="button" class="btn ghost" data-reset>${T("reset_default")}</button></div>
+    </form>`;
+    body.innerHTML = `${form("en")}<div style="height:10px"></div>${form("ar")}
+      <p class="sub" style="margin-top:8px;font-size:13px">${T("start_help")}</p>
+      <h2>${T("backups")}</h2>
+      <div class="form"><div>${T("backup_info", { every: esc(every) })}<br>
+        <span style="color:var(--hint)">${T("last_backup", { t: esc(last) })}</span></div>
+        <button class="btn ghost" id="backup">${T("backup_now")}</button></div>`;
+    const save = async (lang, text) => {
+      try { const r = await api("/api/admin/settings", { method: "PUT", body: { lang, start_message: text } });
+        notify("success"); toast(r.reset ? T("reset_done") : T("saved_preview")); renderAdmin();
       } catch (err) { notify("error"); toast(err.message); }
     };
-    $("#f").onsubmit = (e) => { e.preventDefault(); save(new FormData(e.target).get("start_message")); };
-    $("#reset").onclick = () => save("");
+    body.querySelectorAll("form[data-lang]").forEach((f) => {
+      f.onsubmit = (e) => { e.preventDefault(); save(f.dataset.lang, new FormData(f).get("start_message")); };
+      f.querySelector("[data-reset]").onclick = () => save(f.dataset.lang, "");
+    });
     $("#backup").onclick = async (e) => {
       e.target.disabled = true;
-      try { await api("/api/admin/backup", { method: "POST" }); toast("Backup sent to your chat"); renderAdmin(); }
+      try { await api("/api/admin/backup", { method: "POST" }); toast(T("backup_sent")); renderAdmin(); }
       catch (err) { toast(err.message); e.target.disabled = false; }
     };
   }
+
+  // Language: follows Telegram by default; the 🌐 button switches and remembers it (shared with the bot's /language).
+  function applyStaticTexts() {
+    document.querySelector('[data-tab="library"]').textContent = T("tab_library");
+    document.querySelector('[data-tab="admin"]').textContent = T("tab_admin");
+    $("#search").placeholder = T("search");
+    $("#modal-cancel").textContent = T("cancel");
+    $("#lang-btn").textContent = I18N.lang === "ar" ? "EN" : "ع";
+    $("#lang-btn").title = T("language");
+  }
+  $("#lang-btn").addEventListener("click", async () => {
+    const next = I18N.lang === "ar" ? "en" : "ar";
+    I18N.set(next); applyStaticTexts(); haptic(); rerender();
+    try { await api("/api/me/lang", { method: "PUT", body: { lang: next } }); } catch (e) { /* keep local choice */ }
+  });
 
   // ---- Tabs, search, boot ----------------------------------------------------------
   function syncTabs() {
@@ -478,10 +517,13 @@
 
   async function boot() {
     tg?.ready(); tg?.expand();
+    I18N.set(I18N.detect(tg?.initDataUnsafe?.user?.language_code || navigator.language));
+    applyStaticTexts();
     tg?.BackButton?.onClick(back);
     try {
       const me = await api("/api/me");
       state.me = me.user; state.isAdmin = me.is_admin; state.botUsername = me.bot_username;
+      if (me.lang) { I18N.set(me.lang); applyStaticTexts(); }
     } catch (e) {
       if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`;
       return;
@@ -499,7 +541,7 @@
         const song = await api(`/api/songs/${songId}`);
         state.focusSong = song.id;
         state.stack.push({ name: "album", params: { id: song.album_id } });
-      } catch (e) { if (e.session) return; toast("This song is no longer available"); }
+      } catch (e) { if (e.session) return; toast(T("song_gone")); }
     } else if (qs.get("album") || spKind === "album") state.stack.push({ name: "album", params: { id: +(qs.get("album") || spId) } });
     else if (qs.get("artist") || spKind === "artist") state.stack.push({ name: "artist", params: { id: +(qs.get("artist") || spId) } });
     syncTabs();

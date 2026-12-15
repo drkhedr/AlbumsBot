@@ -21,13 +21,15 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Admin: statistics | ✅ `/stats` | ✅ dashboard with 14-day chart |
 | Admin: add artist / album / songs | ✅ guided steps, send or forward audio files | ✅ forms, multi-file upload |
 | Admin: edit / delete | ✅ 🗑 buttons while browsing | ✅ edit and delete |
-| Admin: edit the /start message | ✅ ✏️ Start message | ✅ ⚙️ Settings |
+| Arabic and English, detected automatically | ✅ `/language` to switch | ✅ ع / EN button, right-to-left layout |
+| Admin: edit the /start message (per language) | ✅ ✏️ Start message EN / AR | ✅ ⚙️ Settings |
 | Admin: database backup | ✅ automatic + `/backup` | ✅ "Send me a backup now" |
 
 Notes:
 - Add as many artists as you like. While there is only one, the bot skips the artist list and shows that artist's albums straight away; once you add a second, users choose the artist first.
 - Songs are stored on Telegram's servers (the bot keeps each file's `file_id`), so delivery is instant and the server needs no media storage. A full album is sent as groups of up to 10 audio files.
 - **Protected content:** songs are sent with Telegram's content protection, so they can't be forwarded or saved (`PROTECT_CONTENT=0` turns this off). To share, users tap **🔗 Share**, which shares a link instead: `https://t.me/<your_bot>?start=song_12` sends that song when opened, `?start=album_3` opens the album and `?start=artist_1` opens the artist. Protection stops forwarding and saving inside Telegram; it can't stop someone recording their screen or sound.
+- **Languages:** every user sees the bot and the Mini App in Arabic or English, picked from their Telegram app language (Arabic for any `ar*` code, English otherwise). `/language` in the chat, or the ع / EN button next to the app's search bar, overrides it; choosing **Auto** goes back to detection. The choice is saved per user and shared by the chat and the app. The bot's command menu is translated too.
 - Everything lives in one SQLite file. A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
 - Statistics: total, new and active users, songs delivered (via chat vs. app), full-album requests, top songs, top albums, recent users, and downloads per day.
 
@@ -165,14 +167,14 @@ When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app 
 
 ## Using it
 
-**Listeners:** `/start`, then tap through artists and albums. Tap a song to get it, or **Get all N songs**. Type any text to search. Or open the app.
+**Listeners:** `/start`, then tap through artists and albums. Tap a song to get it, or **Get all N songs**. Type any text to search. Or open the app. `/language` switches between العربية and English.
 
 **Admins:** `/admin` opens the panel:
 1. **➕ Artist**: send the name, then a photo (or `/skip`).
 2. **➕ Album**: pick the artist, send the title, year and cover (or `/skip`).
 3. **➕ Songs**: pick the album, then send or forward audio files (many at once is fine). They're numbered in arrival order; the title comes from the caption, the audio's title tag, or the file name. Send `/done` when finished.
 4. **📊 Statistics** or `/stats`.
-5. **✏️ Start message**: send the new greeting. Bold, italic and links are kept, and `{name}` becomes the user's first name. `/reset` restores the default.
+5. **✏️ Start message (EN)** and **✏️ Start message (AR)**: send the new greeting for English or Arabic speakers. Bold, italic and links are kept, and `{name}` becomes the user's first name. `/reset` restores the default.
 6. **🗄 Backup now** or `/backup`: get the database file right away.
 7. While browsing as an admin you'll see 🗑 buttons to delete songs, albums and artists, and **➕ Add songs** on each album.
 
