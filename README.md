@@ -71,6 +71,27 @@ curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | 
 - Use `DOMAIN=none` to run the chat bot only, without the Mini App.
 - `BRANCH=...` installs another branch (the installer uses `main` by default).
 
+### Behind Cloudflare (orange-cloud proxy)
+
+The installer detects when your domain's DNS record is proxied by Cloudflare and configures Caddy for it: it serves both HTTP and HTTPS **without redirecting**, which is what caused the "too many redirects" error in Cloudflare's Flexible mode. If you installed before this fix, run the install command again to update the configuration.
+
+Then pick the SSL/TLS encryption mode in Cloudflare (dashboard → your domain → **SSL/TLS → Overview**):
+
+| Cloudflare mode | Works? | Notes |
+|---|---|---|
+| **Full** | ✅ recommended | Traffic to your server is encrypted with a self-signed certificate Caddy creates. Nothing else to do. |
+| **Full (strict)** | ✅ with an Origin Certificate | Create one in **SSL/TLS → Origin Server → Create Certificate**, save the certificate and private key on the server, then re-run the installer with `CF_ORIGIN_CERT=/root/cert.pem CF_ORIGIN_KEY=/root/key.pem`. Without it you'll get error 526. |
+| Flexible | ✅ but not recommended | Traffic between Cloudflare and your server is unencrypted. |
+| Automatic | ✅ | Cloudflare picks one of the above. |
+
+```bash
+# Full (strict) with a Cloudflare Origin Certificate:
+curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | \
+  sudo CF_ORIGIN_CERT=/root/cert.pem CF_ORIGIN_KEY=/root/key.pem bash
+```
+
+Detection compares the domain's IPs with [Cloudflare's published ranges](https://www.cloudflare.com/ips/). Force it with `CLOUDFLARE=yes` or turn it off with `CLOUDFLARE=no` (for a grey-cloud, DNS-only record Caddy gets a normal Let's Encrypt certificate).
+
 ## 3. Other ways to run
 
 ### Docker

@@ -16,6 +16,11 @@
 #   BRANCH       git branch (default: main)
 #   INSTALL_DIR  install location (default: /opt/albumsbot)
 #   PORT         internal web server port (default: 8080)
+#   CLOUDFLARE   auto (default) | yes | no. "auto" detects a proxied (orange cloud) Cloudflare record
+#                and then serves HTTP and HTTPS without redirects, which avoids "too many redirects".
+#   CF_ORIGIN_CERT, CF_ORIGIN_KEY
+#                paths to a Cloudflare Origin Certificate and key, for SSL/TLS mode "Full (strict)".
+#                Without them a self-signed origin certificate is used: pick "Full" in Cloudflare.
 #
 # Re-running the same command updates the code and restarts the bot; your .env and database are kept.
 set -euo pipefail
@@ -24,6 +29,9 @@ REPO_URL="${REPO_URL:-https://github.com/drkhedr/AlbumsBot.git}"
 BRANCH="${BRANCH:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/albumsbot}"
 PORT="${PORT:-8080}"
+CLOUDFLARE="${CLOUDFLARE:-auto}"
+CF_ORIGIN_CERT="${CF_ORIGIN_CERT:-}"
+CF_ORIGIN_KEY="${CF_ORIGIN_KEY:-}"
 SERVICE=albumsbot
 APP_USER=albumsbot
 
@@ -38,6 +46,25 @@ ask() { # ask VAR "Question" [secret]
   if [ "${3:-}" = secret ]; then read -rsp "$q: " ans </dev/tty; echo >/dev/tty
   else read -rp "$q: " ans </dev/tty; fi
   printf -v "$var" '%s' "$ans"
+}
+
+# True if every IPv4 address of $1 is in Cloudflare's ranges (i.e. the DNS record is proxied).
+is_cloudflare() {
+  local ranges
+  ranges="$(curl -fsS --max-time 10 https://www.cloudflare.com/ips-v4 2>/dev/null || true)"
+  python3 - "$1" "$ranges" <<'PY'
+import ipaddress, socket, sys
+domain, fetched = sys.argv[1], sys.argv[2].split()
+ranges = fetched or """173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18
+108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15
+104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22""".split()
+nets = [ipaddress.ip_network(r.strip()) for r in ranges if r.strip()]
+try:
+    ips = {a[4][0] for a in socket.getaddrinfo(domain, None, socket.AF_INET)}
+except socket.gaierror:
+    sys.exit(1)
+sys.exit(0 if ips and all(any(ipaddress.ip_address(i) in n for n in nets) for i in ips) else 1)
+PY
 }
 
 [ "$(id -u)" -eq 0 ] || die "Please run as root (use: ... | sudo bash)."
@@ -112,18 +139,61 @@ if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
     apt-get install -y -qq caddy >/dev/null
   fi
   CADDYFILE=/etc/caddy/Caddyfile
-  if ! grep -q "^$DOMAIN {" "$CADDYFILE" 2>/dev/null; then
-    say "Configuring HTTPS for $DOMAIN"
-    # Replace the stock placeholder config; otherwise append our site.
-    if grep -q '^:80 {' "$CADDYFILE" 2>/dev/null; then : > "$CADDYFILE"; fi
-    cat >> "$CADDYFILE" <<EOF
-
-$DOMAIN {
-	encode gzip
-	reverse_proxy 127.0.0.1:$PORT
-}
-EOF
+  touch "$CADDYFILE"
+  # Detect a Cloudflare-proxied domain (orange cloud). Behind Cloudflare, Caddy's usual HTTP→HTTPS
+  # redirect causes "too many redirects" with the Flexible SSL mode, and Let's Encrypt may not reach us.
+  if [ "$CLOUDFLARE" = auto ]; then
+    CLOUDFLARE=no
+    if is_cloudflare "$DOMAIN"; then CLOUDFLARE=yes; fi
   fi
+  if [ -n "$CF_ORIGIN_CERT" ] && [ -n "$CF_ORIGIN_KEY" ]; then
+    [ -f "$CF_ORIGIN_CERT" ] && [ -f "$CF_ORIGIN_KEY" ] || die "CF_ORIGIN_CERT / CF_ORIGIN_KEY files not found."
+    install -d -m 750 -o root -g caddy /etc/caddy/certs
+    install -m 640 -o root -g caddy "$CF_ORIGIN_CERT" "/etc/caddy/certs/$DOMAIN.pem"
+    install -m 640 -o root -g caddy "$CF_ORIGIN_KEY" "/etc/caddy/certs/$DOMAIN.key"
+    CLOUDFLARE=yes
+    TLS_LINE="tls /etc/caddy/certs/$DOMAIN.pem /etc/caddy/certs/$DOMAIN.key"
+  elif [ -f "/etc/caddy/certs/$DOMAIN.pem" ] && [ "$CLOUDFLARE" = yes ]; then
+    TLS_LINE="tls /etc/caddy/certs/$DOMAIN.pem /etc/caddy/certs/$DOMAIN.key"  # installed on an earlier run
+  else
+    TLS_LINE="tls internal"
+  fi
+
+  # Remove the block a previous run wrote for this domain (marked, or the unmarked one from older versions).
+  python3 - "$CADDYFILE" "$DOMAIN" <<'PY'
+import re, sys
+path, domain = sys.argv[1], sys.argv[2]
+text = open(path).read()
+text = re.sub(r"\n?# albumsbot begin\n.*?# albumsbot end\n", "\n", text, flags=re.S)
+text = re.sub(r"\n?^" + re.escape(domain) + r" \{\n(?:\t.*\n)*\}\n", "\n", text, flags=re.M)
+if re.search(r"^:80 \{", text, flags=re.M) and "reverse_proxy" not in text:
+    text = ""  # stock placeholder config from the Caddy package
+open(path, "w").write(text.rstrip("\n") + "\n" if text.strip() else "")
+PY
+
+  if [ "$CLOUDFLARE" = yes ]; then
+    say "Cloudflare proxy detected for $DOMAIN: serving HTTP and HTTPS without redirects ($TLS_LINE)"
+    SITE="http://$DOMAIN, https://$DOMAIN"
+    EXTRA="	$TLS_LINE"
+  else
+    say "Configuring automatic HTTPS (Let's Encrypt) for $DOMAIN"
+    SITE="$DOMAIN"
+    EXTRA=""
+  fi
+  {
+    echo
+    echo "# albumsbot begin"
+    echo "$SITE {"
+    [ -n "$EXTRA" ] && echo "$EXTRA"
+    echo "	encode gzip"
+    echo "	reverse_proxy 127.0.0.1:$PORT"
+    echo "}"
+    echo "# albumsbot end"
+  } >> "$CADDYFILE"
+  caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || {
+    caddy validate --config "$CADDYFILE" --adapter caddyfile || true
+    die "The generated $CADDYFILE is invalid (see above)."
+  }
   systemctl enable -q caddy
   systemctl reload caddy 2>/dev/null || systemctl restart caddy
 fi
@@ -165,5 +235,13 @@ echo "  Config:   $ENV_FILE (then: systemctl restart $SERVICE)"
 echo "  Update:   re-run the same install command"
 if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
   echo "  Web app:  https://$DOMAIN/app/  (make sure DNS for $DOMAIN points here and ports 80/443 are open)"
+  if [ "$CLOUDFLARE" = yes ]; then
+    if [ "$TLS_LINE" = "tls internal" ]; then
+      echo "  Cloudflare: set SSL/TLS encryption mode to \"Full\" (not \"Full (strict)\"). For strict mode,"
+      echo "              re-run with CF_ORIGIN_CERT=/path/cert.pem CF_ORIGIN_KEY=/path/key.pem (see README)."
+    else
+      echo "  Cloudflare: Origin Certificate installed; set SSL/TLS encryption mode to \"Full (strict)\"."
+    fi
+  fi
 fi
 echo "  Next:     open your bot in Telegram, press Start, then send /admin"
