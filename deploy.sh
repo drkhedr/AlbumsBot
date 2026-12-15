@@ -10,7 +10,7 @@
 # Variables (all optional; you'll be asked for BOT_TOKEN / ADMIN_IDS / DOMAIN if missing):
 #   BOT_TOKEN    token from @BotFather
 #   ADMIN_IDS    comma-separated Telegram user ids of admins
-#   DOMAIN       domain pointing at this server; enables HTTPS (Caddy) and the Mini App.
+#   DOMAIN       domain pointing at this server; enables HTTPS (nginx) and the Mini App.
 #                Use DOMAIN=none to skip the web app.
 #   REPO_URL     git repository (default: https://github.com/drkhedr/AlbumsBot.git)
 #   BRANCH       git branch (default: main)
@@ -18,11 +18,12 @@
 #   PORT         internal web server port (default: 8080, or the one already in .env). If it's
 #                taken by another program, the next free port is used (unless you set PORT).
 #   CLOUDFLARE   auto (default) | yes | no. "auto" detects a proxied (orange cloud) Cloudflare record
-#                and then serves HTTP and HTTPS without redirects, which avoids "too many redirects".
+#                and then has nginx serve HTTP and HTTPS without redirects, which avoids
+#                "too many redirects". Otherwise a Let's Encrypt certificate is requested (certbot).
 #   CF_ORIGIN_CERT, CF_ORIGIN_KEY
 #                paths to a Cloudflare Origin Certificate and key, for SSL/TLS mode "Full (strict)".
 #                Without them a self-signed origin certificate is used: Cloudflare's "Automatic",
-#                "Full" and "Flexible" modes all work.
+#                "Flexible" and "Full" modes all work.
 #   CF_ONLY      yes (default) | no. Behind Cloudflare, refuse connections that don't come from
 #                Cloudflare's IP ranges, so the server can't be reached directly around it.
 #
@@ -98,6 +99,117 @@ except socket.gaierror:
     sys.exit(1)
 sys.exit(0 if ips and all(any(ipaddress.ip_address(i) in n for n in nets) for i in ips) else 1)
 PY
+}
+
+# Earlier versions of this installer used Caddy. Remove its AlbumsBot site, and stop Caddy if that was
+# all it served, so it doesn't hold ports 80/443 (which nginx needs).
+retire_caddy() {
+  local cf=/etc/caddy/Caddyfile
+  [ -f "$cf" ] || return 0
+  grep -qE "albumsbot begin|^$DOMAIN \{" "$cf" || return 0
+  say "Removing the old Caddy setup for $DOMAIN (nginx replaces it)"
+  python3 - "$cf" "$DOMAIN" <<'PY'
+import re, sys
+path, domain = sys.argv[1], sys.argv[2]
+text = open(path).read()
+text = re.sub(r"\n?# albumsbot begin\n.*?# albumsbot end\n", "\n", text, flags=re.S)
+text = re.sub(r"\n?^" + re.escape(domain) + r" \{\n(?:\t.*\n)*\}\n", "\n", text, flags=re.M)
+# the Caddy package's placeholder site (":80 { root * /usr/share/caddy ... }") counts as nothing
+text = re.sub(r"(?ms)^:80 \{[^}]*?/usr/share/caddy.*?^\}\n?", "", text)
+open(path, "w").write(text.rstrip("\n") + "\n" if text.strip() else "")
+PY
+  if ! grep -qE '^[^#[:space:]].*\{' "$cf"; then
+    systemctl disable --now -q caddy 2>/dev/null || true
+    say "Stopped Caddy (it served nothing else)"
+  else
+    warn "Caddy still serves other sites in $cf; it must not use ports 80/443 or nginx can't start."
+    systemctl reload caddy 2>/dev/null || true
+  fi
+}
+
+# write_nginx_site cloudflare|direct|acme-only  -> /etc/nginx/conf.d/albumsbot.conf
+write_nginx_site() {
+  local mode="$1" v6="" access="" proxy
+  [ -f /proc/net/if_inet6 ] && v6=yes
+  proxy="    client_max_body_size 55m;   # admin uploads (Telegram's limit is 50 MB)
+    gzip on;
+    gzip_types application/json application/javascript text/css image/svg+xml;
+
+    location / {
+        proxy_pass http://127.0.0.1:$PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 300s;          # sending a big album can take a while
+        proxy_request_buffering off;
+    }"
+  if [ "$mode" = cloudflare ] && [ "$CF_ONLY" = yes ]; then
+    # Only Cloudflare may connect, so nobody can reach the server directly around it.
+    access="    # Cloudflare IP ranges (https://www.cloudflare.com/ips/)
+$(printf '    allow %s;\n' $CF_RANGES)
+    deny all;
+"
+  fi
+  {
+    echo "# Written by the AlbumsBot installer (deploy.sh). Re-running it rewrites this file."
+    case "$mode" in
+      cloudflare)
+        cat <<EOF
+# Behind Cloudflare: answer both HTTP and HTTPS and never redirect, so every Cloudflare
+# SSL/TLS mode (Automatic, Flexible, Full, Full (strict) with an Origin Certificate) works.
+server {
+    listen 80;
+    listen 443 ssl;
+$( [ -n "$v6" ] && printf '    listen [::]:80;\n    listen [::]:443 ssl;\n' )
+    server_name $DOMAIN;
+
+    ssl_certificate     $CERT;
+    ssl_certificate_key $KEY;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+$access
+$proxy
+}
+EOF
+        ;;
+      direct)
+        cat <<EOF
+server {
+    listen 80;
+$( [ -n "$v6" ] && printf '    listen [::]:80;\n' )
+    server_name $DOMAIN;
+    location /.well-known/acme-challenge/ { root $ACME_ROOT; }
+    location / { return 301 https://\$host\$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+$( [ -n "$v6" ] && printf '    listen [::]:443 ssl;\n' )
+    server_name $DOMAIN;
+
+    ssl_certificate     $CERT;
+    ssl_certificate_key $KEY;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+$proxy
+}
+EOF
+        ;;
+      acme-only)
+        cat <<EOF
+server {
+    listen 80;
+$( [ -n "$v6" ] && printf '    listen [::]:80;\n' )
+    server_name $DOMAIN;
+    location /.well-known/acme-challenge/ { root $ACME_ROOT; }
+$proxy
+}
+EOF
+        ;;
+    esac
+  } > "$SITE_CONF"
 }
 
 [ "$(id -u)" -eq 0 ] || die "Please run as root (use: ... | sudo bash)."
@@ -191,79 +303,90 @@ mkdir -p "$INSTALL_DIR/data"
 chown -R "$APP_USER:$APP_USER" "$INSTALL_DIR"
 
 if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
-  if ! command -v caddy >/dev/null; then
-    say "Installing Caddy (automatic HTTPS)"
-    apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https gnupg >/dev/null
-    curl -fsSL 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-    curl -fsSL 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
-    apt-get update -qq
-    apt-get install -y -qq caddy >/dev/null
-  fi
-  CADDYFILE=/etc/caddy/Caddyfile
-  touch "$CADDYFILE"
-  # Detect a Cloudflare-proxied domain (orange cloud). Behind Cloudflare, Caddy's usual HTTP→HTTPS
-  # redirect causes "too many redirects" with the Flexible SSL mode, and Let's Encrypt may not reach us.
+  say "Installing nginx"
+  apt-get install -y -qq nginx openssl >/dev/null
+
+  # Detect a Cloudflare-proxied domain (orange cloud). Behind Cloudflare the server must NOT redirect
+  # HTTP to HTTPS: in "Flexible"/"Automatic" mode Cloudflare connects over HTTP, so a redirect loops forever.
   CF_RANGES="$(cf_ranges)"
+  if [ -n "$CF_ORIGIN_CERT$CF_ORIGIN_KEY" ]; then CLOUDFLARE=yes; fi
   if [ "$CLOUDFLARE" = auto ]; then
     CLOUDFLARE=no
     if is_cloudflare "$DOMAIN"; then CLOUDFLARE=yes; fi
   fi
-  if [ -n "$CF_ORIGIN_CERT" ] && [ -n "$CF_ORIGIN_KEY" ]; then
+
+  retire_caddy
+
+  CERT_DIR=/etc/nginx/albumsbot
+  ACME_ROOT=/var/www/albumsbot-acme
+  SITE_CONF=/etc/nginx/conf.d/albumsbot.conf
+  install -d -m 755 "$CERT_DIR" "$ACME_ROOT"
+  CERT="$CERT_DIR/$DOMAIN.pem"
+  KEY="$CERT_DIR/$DOMAIN.key"
+  CERT_KIND=""
+
+  if [ -n "$CF_ORIGIN_CERT" ] || [ -n "$CF_ORIGIN_KEY" ]; then
     [ -f "$CF_ORIGIN_CERT" ] && [ -f "$CF_ORIGIN_KEY" ] || die "CF_ORIGIN_CERT / CF_ORIGIN_KEY files not found."
-    install -d -m 750 -o root -g caddy /etc/caddy/certs
-    install -m 640 -o root -g caddy "$CF_ORIGIN_CERT" "/etc/caddy/certs/$DOMAIN.pem"
-    install -m 640 -o root -g caddy "$CF_ORIGIN_KEY" "/etc/caddy/certs/$DOMAIN.key"
-    CLOUDFLARE=yes
-    TLS_LINE="tls /etc/caddy/certs/$DOMAIN.pem /etc/caddy/certs/$DOMAIN.key"
-  elif [ -f "/etc/caddy/certs/$DOMAIN.pem" ] && [ "$CLOUDFLARE" = yes ]; then
-    TLS_LINE="tls /etc/caddy/certs/$DOMAIN.pem /etc/caddy/certs/$DOMAIN.key"  # installed on an earlier run
-  else
-    TLS_LINE="tls internal"
+    install -m 644 "$CF_ORIGIN_CERT" "$CERT"
+    install -m 600 "$CF_ORIGIN_KEY" "$KEY"
+    echo origin > "$CERT_DIR/$DOMAIN.kind"
+    CERT_KIND=origin
+  elif [ -f "$CERT" ] && [ "$(cat "$CERT_DIR/$DOMAIN.kind" 2>/dev/null)" = origin ]; then
+    CERT_KIND=origin  # installed on an earlier run
   fi
 
-  # Remove the block a previous run wrote for this domain (marked, or the unmarked one from older versions).
-  python3 - "$CADDYFILE" "$DOMAIN" <<'PY'
-import re, sys
-path, domain = sys.argv[1], sys.argv[2]
-text = open(path).read()
-text = re.sub(r"\n?# albumsbot begin\n.*?# albumsbot end\n", "\n", text, flags=re.S)
-text = re.sub(r"\n?^" + re.escape(domain) + r" \{\n(?:\t.*\n)*\}\n", "\n", text, flags=re.M)
-if re.search(r"^:80 \{", text, flags=re.M) and "reverse_proxy" not in text:
-    text = ""  # stock placeholder config from the Caddy package
-open(path, "w").write(text.rstrip("\n") + "\n" if text.strip() else "")
-PY
+  if [ "$CLOUDFLARE" = no ] && [ -z "$CERT_KIND" ]; then
+    # Not behind Cloudflare: get a real certificate from Let's Encrypt (renewed automatically by certbot).
+    say "Getting a Let's Encrypt certificate for $DOMAIN"
+    apt-get install -y -qq certbot >/dev/null
+    write_nginx_site acme-only
+    nginx -t -q && { systemctl enable -q nginx; systemctl reload nginx 2>/dev/null || systemctl restart nginx; }
+    if certbot certonly --webroot -w "$ACME_ROOT" -d "$DOMAIN" --non-interactive --agree-tos \
+         --register-unsafely-without-email --keep-until-expiring \
+         --deploy-hook "systemctl reload nginx" >/dev/null 2>&1; then
+      CERT="/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
+      KEY="/etc/letsencrypt/live/$DOMAIN/privkey.pem"
+      CERT_KIND=letsencrypt
+    else
+      warn "Let's Encrypt failed (is DNS for $DOMAIN pointing here and port 80 open?). Using a self-signed certificate for now."
+    fi
+  fi
+
+  if [ -z "$CERT_KIND" ]; then
+    if ! [ -f "$CERT" ] || [ "$(cat "$CERT_DIR/$DOMAIN.kind" 2>/dev/null)" != selfsigned ]; then
+      say "Creating a self-signed origin certificate for $DOMAIN"
+      openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=$DOMAIN" \
+        -addext "subjectAltName=DNS:$DOMAIN" -keyout "$KEY" -out "$CERT" 2>/dev/null
+      chmod 600 "$KEY"
+      echo selfsigned > "$CERT_DIR/$DOMAIN.kind"
+    fi
+    CERT_KIND=selfsigned
+  fi
 
   if [ "$CLOUDFLARE" = yes ]; then
-    say "Cloudflare proxy detected for $DOMAIN: serving HTTP and HTTPS without redirects ($TLS_LINE)"
-    SITE="http://$DOMAIN, https://$DOMAIN"
-    EXTRA="	$TLS_LINE"
-    if [ "$CF_ONLY" = yes ]; then
-      # Only Cloudflare may connect, so nobody can bypass it (and its HTTPS) by calling the server directly.
-      EXTRA="$EXTRA
-	@direct not remote_ip $(echo $CF_RANGES)
-	abort @direct"
-    fi
+    say "Cloudflare proxy detected for $DOMAIN: serving HTTP and HTTPS with no redirect ($CERT_KIND certificate)"
+    write_nginx_site cloudflare
   else
-    say "Configuring automatic HTTPS (Let's Encrypt) for $DOMAIN"
-    SITE="$DOMAIN"
-    EXTRA=""
+    say "Serving https://$DOMAIN ($CERT_KIND certificate); HTTP redirects to HTTPS"
+    write_nginx_site direct
   fi
-  {
-    echo
-    echo "# albumsbot begin"
-    echo "$SITE {"
-    [ -n "$EXTRA" ] && echo "$EXTRA"
-    echo "	encode gzip"
-    echo "	reverse_proxy 127.0.0.1:$PORT"
-    echo "}"
-    echo "# albumsbot end"
-  } >> "$CADDYFILE"
-  caddy validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || {
-    caddy validate --config "$CADDYFILE" --adapter caddyfile || true
-    die "The generated $CADDYFILE is invalid (see above)."
-  }
-  systemctl enable -q caddy
-  systemctl reload caddy 2>/dev/null || systemctl restart caddy
+
+  # Other nginx sites for the same domain are a classic source of redirect loops: point them out.
+  OTHERS="$(grep -rlE "server_name[^;]*[[:space:]]$DOMAIN([[:space:];]|$)" /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | grep -v "^$SITE_CONF$" || true)"
+  if [ -n "$OTHERS" ]; then
+    warn "Other nginx config also serves $DOMAIN (nginx will warn about a conflicting server name):"
+    printf '     %s\n' $OTHERS
+    warn "If you still see redirect loops, remove $DOMAIN from those files and re-run this command."
+  fi
+
+  nginx -t -q 2>/dev/null || { nginx -t || true; die "The nginx configuration is invalid (see above)."; }
+  systemctl enable -q nginx
+  systemctl reload nginx 2>/dev/null || systemctl restart nginx
+  if ! systemctl is-active -q nginx; then
+    warn "nginx is not running. What is using ports 80/443:"
+    ss -ltnp '( sport = :80 or sport = :443 )' 2>/dev/null || true
+    die "Free ports 80 and 443 for nginx, then re-run this command."
+  fi
 fi
 
 say "Setting up the $SERVICE service"
@@ -303,12 +426,13 @@ echo "  Config:   $ENV_FILE (then: systemctl restart $SERVICE)"
 echo "  Update:   re-run the same install command"
 if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
   echo "  Web app:  https://$DOMAIN/app/  (make sure DNS for $DOMAIN points here and ports 80/443 are open)"
+  echo "  nginx:    $SITE_CONF"
   if [ "$CLOUDFLARE" = yes ]; then
-    if [ "$TLS_LINE" = "tls internal" ]; then
-      echo "  Cloudflare: SSL/TLS mode \"Automatic\", \"Full\" or \"Flexible\" all work (not \"Full (strict)\"). For strict mode,"
-      echo "              re-run with CF_ORIGIN_CERT=/path/cert.pem CF_ORIGIN_KEY=/path/key.pem (see README)."
+    if [ "$CERT_KIND" = origin ]; then
+      echo "  Cloudflare: Origin Certificate installed; every SSL/TLS mode works, including \"Full (strict)\"."
     else
-      echo "  Cloudflare: Origin Certificate installed; set SSL/TLS encryption mode to \"Full (strict)\"."
+      echo "  Cloudflare: SSL/TLS mode \"Automatic\", \"Flexible\" or \"Full\" all work. For \"Full (strict)\","
+      echo "              re-run with CF_ORIGIN_CERT=/path/cert.pem CF_ORIGIN_KEY=/path/key.pem (see README)."
     fi
   fi
 fi
