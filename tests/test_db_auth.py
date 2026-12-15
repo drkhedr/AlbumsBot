@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from albumsbot.web.auth import InvalidInitData, sign_init_data, validate_init_data
+from albumsbot.web.auth import ExpiredInitData, InvalidInitData, sign_init_data, validate_init_data
 
 from .conftest import TOKEN, USER_ID
 
@@ -46,7 +46,7 @@ def _init(user_id=USER_ID, auth_date=None, token=TOKEN):
 
 
 def test_init_data_valid():
-    assert validate_init_data(_init(), TOKEN)["id"] == USER_ID
+    assert validate_init_data(_init(), TOKEN, 3600)["id"] == USER_ID
 
 
 @pytest.mark.parametrize("data", [
@@ -54,17 +54,43 @@ def test_init_data_valid():
 ])
 def test_init_data_missing(data):
     with pytest.raises(InvalidInitData):
-        validate_init_data(data, TOKEN)
+        validate_init_data(data, TOKEN, 3600)
 
 
 def test_init_data_wrong_token_or_tampered():
     with pytest.raises(InvalidInitData):
-        validate_init_data(_init(token="999:other"), TOKEN)
+        validate_init_data(_init(token="999:other"), TOKEN, 3600)
     tampered = _init().replace("query_id=AAA", "query_id=BBB")
     with pytest.raises(InvalidInitData):
-        validate_init_data(tampered, TOKEN)
+        validate_init_data(tampered, TOKEN, 3600)
 
 
 def test_init_data_expired():
     with pytest.raises(InvalidInitData):
-        validate_init_data(_init(auth_date=int(time.time()) - 2 * 86400), TOKEN)
+        validate_init_data(_init(auth_date=int(time.time()) - 2 * 86400), TOKEN, 3600)
+
+
+def test_init_data_expiry_is_configurable():
+    old = _init(auth_date=int(time.time()) - 7200)
+    with pytest.raises(ExpiredInitData):
+        validate_init_data(old, TOKEN, 3600)
+    assert validate_init_data(old, TOKEN, 3 * 3600)["id"] == USER_ID
+    with pytest.raises(InvalidInitData):
+        validate_init_data(old, TOKEN, 0)  # expiry can't be switched off
+
+
+def test_init_data_from_the_future_rejected():
+    with pytest.raises(InvalidInitData, match="future"):
+        validate_init_data(_init(auth_date=int(time.time()) + 3600), TOKEN, 3600)
+
+
+def test_init_data_duplicate_field_rejected():
+    data = _init() + "&user=" + "%7B%22id%22%3A1%7D"
+    with pytest.raises(InvalidInitData, match="duplicate"):
+        validate_init_data(data, TOKEN, 3600)
+
+
+def test_init_data_bad_user_id_rejected():
+    data = sign_init_data({"auth_date": str(int(time.time())), "user": json.dumps({"id": "1"})}, TOKEN)
+    with pytest.raises(InvalidInitData):
+        validate_init_data(data, TOKEN, 3600)

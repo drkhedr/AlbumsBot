@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
 import html
 import json
 import logging
 import os
-from collections import OrderedDict
+import time
+from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -20,18 +22,42 @@ from ..config import Config
 from ..db import Database
 from ..delivery import send_songs
 from ..handlers.user import DEFAULT_START_MESSAGE, START_MESSAGE_KEY
-from .auth import InvalidInitData, validate_init_data
+from .auth import ExpiredInitData, InvalidInitData, sign_path, validate_init_data
 
 log = logging.getLogger(__name__)
 
 WEBAPP_DIR = Path(__file__).resolve().parent.parent.parent / "webapp"
 MAX_UPLOAD = 50 * 1024 * 1024  # Bot API upload limit
 MAX_SONGS_PER_REQUEST = 200
+MAX_JSON_BODY = 64 * 1024  # listener requests are tiny; only admin uploads may be large
+
+CSP = "; ".join([
+    "default-src 'self'",
+    "script-src 'self' https://telegram.org",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "font-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    # Telegram Web (web.telegram.org) shows Mini Apps in an iframe; nobody else may frame us.
+    "frame-ancestors https://web.telegram.org https://*.telegram.org",
+])
+SECURITY_HEADERS = {
+    "Content-Security-Policy": CSP,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+    "Strict-Transport-Security": "max-age=31536000",  # ignored by browsers over plain HTTP
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
 
 CONFIG = web.AppKey("config", Config)
 DB = web.AppKey("db", Database)
 BOT = web.AppKey("bot", Bot)
 COVER_CACHE = web.AppKey("cover_cache", OrderedDict)
+LIMITER = web.AppKey("limiter", object)
 USER = web.RequestKey("user", dict)
 IS_ADMIN = web.RequestKey("is_admin", bool)
 
@@ -40,25 +66,64 @@ def _json_error(status: int, message: str) -> web.Response:
     return web.json_response({"error": message}, status=status)
 
 
+class RateLimiter:
+    """Sliding-window limiter kept in memory (one process, so that's enough)."""
+
+    def __init__(self) -> None:
+        self.hits: dict[tuple, deque] = defaultdict(deque)
+
+    def allow(self, key: tuple, limit: int, window: float = 60.0) -> bool:
+        now = time.monotonic()
+        q = self.hits[key]
+        while q and now - q[0] > window:
+            q.popleft()
+        if len(q) >= limit:
+            return False
+        q.append(now)
+        if len(self.hits) > 50_000:  # drop idle keys
+            for k in [k for k, v in self.hits.items() if not v or now - v[-1] > window]:
+                del self.hits[k]
+        return True
+
+
+async def _add_security_headers(request: web.Request, response: web.StreamResponse) -> None:
+    for k, v in SECURITY_HEADERS.items():
+        response.headers.setdefault(k, v)
+    if request.path.startswith("/api/") and not request.path.startswith("/api/cover/"):
+        response.headers["Cache-Control"] = "no-store"
+
+
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
     path = request.path
     if not path.startswith("/api/") or path.startswith("/api/cover/"):
         return await handler(request)
     config: Config = request.app[CONFIG]
+    is_admin_path = path.startswith("/api/admin/")
+    if not is_admin_path and (request.content_length or 0) > MAX_JSON_BODY:
+        return _json_error(413, "Request too large")
     init_data = request.headers.get("X-Telegram-Init-Data", "")
     if not init_data and config.dev_user_id:
         user = {"id": config.dev_user_id, "first_name": "Dev"}
     else:
         try:
             user = validate_init_data(init_data, config.bot_token, config.init_data_max_age)
+        except ExpiredInitData:
+            return web.json_response({"error": "Your session has expired. Close the app and open it again from the bot.",
+                                      "code": "expired"}, status=401)
         except InvalidInitData as e:
-            return _json_error(401, f"Unauthorized: {e}. Open this page from the Telegram bot.")
+            log.info("Rejected Mini App request from %s: %s", request.remote, e)
+            return web.json_response({"error": "Unauthorized. Open this app from the Telegram bot.",
+                                      "code": "unauthorized"}, status=401)
+    user_id = int(user["id"])
+    limiter: RateLimiter = request.app[LIMITER]
+    if not limiter.allow(("api", user_id), config.api_rate_per_minute):
+        return _json_error(429, "Too many requests. Please slow down.")
     request[USER] = user
-    request[IS_ADMIN] = config.is_admin(int(user["id"]))
-    if path.startswith("/api/admin/") and not request[IS_ADMIN]:
+    request[IS_ADMIN] = config.is_admin(user_id)
+    if is_admin_path and not request[IS_ADMIN]:
         return _json_error(403, "Admins only")
-    await request.app[DB].touch_user(int(user["id"]), user.get("username"), user.get("first_name"),
+    await request.app[DB].touch_user(user_id, user.get("username"), user.get("first_name"),
                                      user.get("last_name"), user.get("language_code"))
     return await handler(request)
 
@@ -84,6 +149,21 @@ def _int(value, name: str, required: bool = True) -> int | None:
     return int(value)
 
 
+def _public(request: web.Request, row: dict, kind: str) -> dict:
+    """Replace Telegram file ids with a signed cover URL before sending a row to the browser."""
+    row = dict(row)
+    file_id = row.pop("cover_file_id", None) if kind == "album" else row.pop("photo_file_id", None)
+    row.pop("file_id", None)
+    row.pop("file_unique_id", None)
+    if file_id:
+        path = f"/api/cover/{kind}/{row['id']}"
+        sig = sign_path(f"{path}:{file_id}", request.app[CONFIG].bot_token)
+        row["cover_url"] = f"{path}?s={sig}"
+    else:
+        row["cover_url"] = None
+    return row
+
+
 # ---- listener API ---------------------------------------------------------------
 
 @routes.get("/api/me")
@@ -93,7 +173,7 @@ async def me(request: web.Request) -> web.Response:
 
 @routes.get("/api/artists")
 async def artists(request: web.Request) -> web.Response:
-    return web.json_response(await request.app[DB].list_artists())
+    return web.json_response([_public(request, a, "artist") for a in await request.app[DB].list_artists()])
 
 
 @routes.get("/api/artists/{id}")
@@ -103,7 +183,8 @@ async def artist(request: web.Request) -> web.Response:
     a = await db.get_artist(artist_id)
     if not a:
         return _json_error(404, "Artist not found")
-    return web.json_response({**a, "albums": await db.list_albums(artist_id)})
+    albums = [_public(request, al, "album") for al in await db.list_albums(artist_id)]
+    return web.json_response({**_public(request, a, "artist"), "albums": albums})
 
 
 @routes.get("/api/albums/{id}")
@@ -114,7 +195,7 @@ async def album(request: web.Request) -> web.Response:
     if not al:
         return _json_error(404, "Album not found")
     songs = [{k: s[k] for k in ("id", "title", "track_no", "duration")} for s in await db.list_songs(album_id)]
-    return web.json_response({**al, "songs": songs})
+    return web.json_response({**_public(request, al, "album"), "songs": songs})
 
 
 @routes.get("/api/search")
@@ -122,11 +203,13 @@ async def search(request: web.Request) -> web.Response:
     q = request.query.get("q", "").strip()
     if len(q) < 2:
         return web.json_response({"artists": [], "albums": [], "songs": []})
-    res = await request.app[DB].search(q)
-    for s in res["songs"]:
-        s.pop("file_id", None)
-        s.pop("file_unique_id", None)
-    return web.json_response(res)
+    res = await request.app[DB].search(q[:100])
+    return web.json_response({
+        "artists": [_public(request, a, "artist") for a in res["artists"]],
+        "albums": [_public(request, a, "album") for a in res["albums"]],
+        "songs": [{k: s[k] for k in ("id", "title", "album_id", "album_title", "artist_name", "track_no")}
+                  for s in res["songs"]],
+    })
 
 
 @routes.post("/api/send")
@@ -135,6 +218,14 @@ async def send(request: web.Request) -> web.Response:
     db, bot = request.app[DB], request.app[BOT]
     body = await request.json()
     user_id = int(request[USER]["id"])
+    if not isinstance(body, dict):
+        return _json_error(400, "Bad request")
+    for key in ("album_ids", "song_ids"):
+        value = body.get(key) or []
+        if not isinstance(value, list) or len(value) > MAX_SONGS_PER_REQUEST:
+            return _json_error(400, f"{key} must be a list of at most {MAX_SONGS_PER_REQUEST} ids")
+    if not request.app[LIMITER].allow(("send", user_id), request.app[CONFIG].send_rate_per_minute):
+        return _json_error(429, "You're requesting songs too quickly. Wait a minute and try again.")
     songs: list[dict] = []
     kind = "song"
     if body.get("album_ids"):
@@ -174,6 +265,9 @@ async def cover(request: web.Request) -> web.Response:
         raise web.HTTPNotFound()
     if not file_id:
         raise web.HTTPNotFound()
+    expected = sign_path(f"/api/cover/{kind}/{item_id}:{file_id}", request.app[CONFIG].bot_token)
+    if not hmac.compare_digest(request.query.get("s", ""), expected):
+        raise web.HTTPNotFound()
     cache: OrderedDict = request.app[COVER_CACHE]
     data = cache.get(file_id)
     if data is None:
@@ -187,7 +281,7 @@ async def cover(request: web.Request) -> web.Response:
         while len(cache) > 200:
             cache.popitem(last=False)
     return web.Response(body=data, content_type="image/jpeg",
-                        headers={"Cache-Control": "public, max-age=86400"})
+                        headers={"Cache-Control": "public, max-age=604800, immutable"})
 
 
 # ---- admin API ---------------------------------------------------------------------
@@ -400,6 +494,8 @@ def create_app(config: Config, db: Database, bot: Bot) -> web.Application:
     app[DB] = db
     app[BOT] = bot
     app[COVER_CACHE] = OrderedDict()
+    app[LIMITER] = RateLimiter()
+    app.on_response_prepare.append(_add_security_headers)
     app.add_routes(routes)
     app.router.add_static("/app/static/", WEBAPP_DIR / "static")
     return app

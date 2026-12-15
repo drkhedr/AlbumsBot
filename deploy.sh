@@ -22,6 +22,8 @@
 #                paths to a Cloudflare Origin Certificate and key, for SSL/TLS mode "Full (strict)".
 #                Without them a self-signed origin certificate is used: Cloudflare's "Automatic",
 #                "Full" and "Flexible" modes all work.
+#   CF_ONLY      yes (default) | no. Behind Cloudflare, refuse connections that don't come from
+#                Cloudflare's IP ranges, so the server can't be reached directly around it.
 #
 # Re-running the same command updates the code and restarts the bot; your .env and database are kept.
 set -euo pipefail
@@ -33,6 +35,7 @@ PORT="${PORT:-8080}"
 CLOUDFLARE="${CLOUDFLARE:-auto}"
 CF_ORIGIN_CERT="${CF_ORIGIN_CERT:-}"
 CF_ORIGIN_KEY="${CF_ORIGIN_KEY:-}"
+CF_ONLY="${CF_ONLY:-yes}"
 SERVICE=albumsbot
 APP_USER=albumsbot
 
@@ -49,19 +52,30 @@ ask() { # ask VAR "Question" [secret]
   printf -v "$var" '%s' "$ans"
 }
 
-# True if every IPv4 address of $1 is in Cloudflare's ranges (i.e. the DNS record is proxied).
+# Cloudflare's published IP ranges (IPv4 and IPv6), one per line; built-in copy if offline.
+cf_ranges() {
+  local v4 v6
+  v4="$(curl -fsS --max-time 10 https://www.cloudflare.com/ips-v4 2>/dev/null || true)"
+  v6="$(curl -fsS --max-time 10 https://www.cloudflare.com/ips-v6 2>/dev/null || true)"
+  if ! printf '%s' "$v4" | grep -q '^[0-9]'; then
+    v4="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18
+190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13
+104.24.0.0/14 172.64.0.0/13 131.0.72.0/22"
+  fi
+  if ! printf '%s' "$v6" | grep -q '^[0-9a-f]'; then
+    v6="2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32"
+  fi
+  printf '%s\n%s\n' "$v4" "$v6" | tr ' ' '\n' | grep -E '^[0-9a-f.:]+/[0-9]+$'
+}
+
+# True if every address of $1 is in Cloudflare's ranges (i.e. the DNS record is proxied).
 is_cloudflare() {
-  local ranges
-  ranges="$(curl -fsS --max-time 10 https://www.cloudflare.com/ips-v4 2>/dev/null || true)"
-  python3 - "$1" "$ranges" <<'PY'
+  python3 - "$1" "$CF_RANGES" <<'PY'
 import ipaddress, socket, sys
-domain, fetched = sys.argv[1], sys.argv[2].split()
-ranges = fetched or """173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18
-108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15
-104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22""".split()
-nets = [ipaddress.ip_network(r.strip()) for r in ranges if r.strip()]
+domain = sys.argv[1]
+nets = [ipaddress.ip_network(r) for r in sys.argv[2].split()]
 try:
-    ips = {a[4][0] for a in socket.getaddrinfo(domain, None, socket.AF_INET)}
+    ips = {a[4][0] for a in socket.getaddrinfo(domain, None)}
 except socket.gaierror:
     sys.exit(1)
 sys.exit(0 if ips and all(any(ipaddress.ip_address(i) in n for n in nets) for i in ips) else 1)
@@ -143,6 +157,7 @@ if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
   touch "$CADDYFILE"
   # Detect a Cloudflare-proxied domain (orange cloud). Behind Cloudflare, Caddy's usual HTTP→HTTPS
   # redirect causes "too many redirects" with the Flexible SSL mode, and Let's Encrypt may not reach us.
+  CF_RANGES="$(cf_ranges)"
   if [ "$CLOUDFLARE" = auto ]; then
     CLOUDFLARE=no
     if is_cloudflare "$DOMAIN"; then CLOUDFLARE=yes; fi
@@ -176,6 +191,12 @@ PY
     say "Cloudflare proxy detected for $DOMAIN: serving HTTP and HTTPS without redirects ($TLS_LINE)"
     SITE="http://$DOMAIN, https://$DOMAIN"
     EXTRA="	$TLS_LINE"
+    if [ "$CF_ONLY" = yes ]; then
+      # Only Cloudflare may connect, so nobody can bypass it (and its HTTPS) by calling the server directly.
+      EXTRA="$EXTRA
+	@direct not remote_ip $(echo $CF_RANGES)
+	abort @direct"
+    fi
   else
     say "Configuring automatic HTTPS (Let's Encrypt) for $DOMAIN"
     SITE="$DOMAIN"
