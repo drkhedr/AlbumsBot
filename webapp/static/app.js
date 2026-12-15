@@ -34,9 +34,30 @@
   // An expired or invalid session can't be fixed from inside the page: ask the user to reopen the app.
   function showSessionError(data) {
     setMainButton(null);
+    if (!tg?.initData) return showOutsideTelegram();
     view.innerHTML = `<div class="empty">🔒 ${esc(data.error || "Please reopen the app from the bot.")}
       ${tg?.close ? `<br><br><button class="btn" id="close-app">Close app</button>` : ""}</div>`;
     $("#close-app")?.addEventListener("click", () => tg.close());
+  }
+
+  // Opened in a normal browser (no Telegram login data): point people to the bot instead of an error.
+  async function showOutsideTelegram() {
+    $("#tabs").hidden = true;
+    $(".search").hidden = true;
+    let bot = null;
+    try { bot = (await (await fetch("/api/public/bot")).json()).bot_username; } catch (e) { /* offline */ }
+    // Keep a shared item: ?song=12 → t.me/<bot>?start=song_12
+    const qs = new URLSearchParams(location.search);
+    const kind = ["song", "album", "artist"].find((k) => /^\d+$/.test(qs.get(k) || ""));
+    const link = bot ? `https://t.me/${encodeURIComponent(bot)}${kind ? `?start=${kind}_${qs.get(kind)}` : ""}` : null;
+    view.innerHTML = `<div class="landing">
+      <div class="landing-icon">🎵</div>
+      <h1>Open in Telegram</h1>
+      <p class="sub">This music library works inside Telegram. Open the bot to browse albums and get songs.</p>
+      ${link ? `<a class="btn block" href="${esc(link)}">Open ${esc("@" + bot)}</a>
+        <p class="sub small">Or search for <b>@${esc(bot)}</b> in Telegram.</p>`
+        : `<p class="sub">Open this app from the bot's menu button in Telegram.</p>`}
+    </div>`;
   }
 
   // ---- UI helpers ----------------------------------------------------------------
