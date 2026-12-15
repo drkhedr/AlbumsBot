@@ -75,6 +75,15 @@ curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | 
 - The bot listens internally on port 8080. If another program already uses it, the installer picks the next free port and updates `.env` and nginx to match (or set `PORT=...` yourself).
 - `BRANCH=...` installs another branch (the installer uses `main` by default).
 
+### Server that already runs a reverse proxy (Docker, Nginx Proxy Manager, Traefik…)
+
+If another program already owns ports 80/443, for example a Docker container running Nginx Proxy Manager or Traefik, the installer doesn't install nginx. It sets the bot up behind your proxy and prints what to add there:
+
+- **Forward to** `http://172.17.0.1:<PORT>` (the Docker bridge address; the bot listens there so containers can reach it, and the installer opens that port to Docker networks if `ufw` is on). For a proxy running directly on the server it's `http://127.0.0.1:<PORT>`.
+- **Behind Cloudflare with "Automatic" or "Flexible" SSL, turn off "Force SSL" / HTTP→HTTPS redirect** for this host in your proxy. Cloudflare reaches your proxy over plain HTTP in Flexible mode, so a redirect there causes "too many redirects".
+
+Force a mode with `PROXY=nginx` or `PROXY=external`.
+
 ### Behind Cloudflare (orange-cloud proxy)
 
 The installer detects when your domain's DNS record is proxied by Cloudflare and configures nginx for it (`/etc/nginx/conf.d/albumsbot.conf`): it serves both HTTP and HTTPS **without redirecting**, so Cloudflare's Flexible mode can't loop ("too many redirects"). If you installed an earlier version that used Caddy, just run the install command again: it removes the old Caddy site, stops Caddy if it served nothing else, and sets up nginx.
