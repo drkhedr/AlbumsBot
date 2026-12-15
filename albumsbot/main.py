@@ -14,6 +14,7 @@ from aiogram.types import BotCommand, BotCommandScopeChat, MenuButtonWebApp, Tel
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 from aiohttp import web
 
+from . import links
 from .backup import backup_loop
 from .config import Config, load_config
 from .db import Database
@@ -80,6 +81,7 @@ async def run() -> None:
     await web.TCPSite(runner, config.host, config.port).start()
     log.info("Web server listening on %s:%s (Mini App at /app/)", config.host, config.port)
 
+    await links.init(bot)
     backups = asyncio.create_task(backup_loop(bot, db, config))
     try:
         await setup_bot_ui(bot, config)

@@ -103,3 +103,11 @@ def _detach_routers():
     yield
     for r in (admin.router, user.router):
         r._parent_router = None
+
+
+@pytest.fixture(autouse=True)
+def _bot_username():
+    from albumsbot import links
+    links.BOT_USERNAME = "AlbumsTestBot"
+    yield
+    links.BOT_USERNAME = None

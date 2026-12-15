@@ -109,3 +109,46 @@ async def test_admin_flow(client, db, session):
 async def test_bad_input_returns_400(client):
     r = await client.post("/api/admin/albums", headers=headers(ADMIN_ID), json={"title": "x"})
     assert r.status == 400
+
+
+async def test_security_headers(client):
+    for path in ("/app/", "/api/artists"):
+        r = await client.get(path, headers=headers(USER_ID))
+        csp = r.headers["Content-Security-Policy"]
+        assert "frame-ancestors https://web.telegram.org" in csp and "script-src 'self' https://telegram.org" in csp
+        assert r.headers["X-Content-Type-Options"] == "nosniff"
+        assert r.headers["Referrer-Policy"] == "no-referrer"
+    r = await client.get("/api/artists", headers=headers(USER_ID))
+    assert r.headers["Cache-Control"] == "no-store"
+    assert (await client.get("/api/artists")).headers["Content-Security-Policy"]  # also on errors
+
+
+async def test_expired_session_message(client):
+    old = sign_init_data({"auth_date": str(int(time.time()) - 7200),
+                          "user": json.dumps({"id": USER_ID})}, TOKEN)
+    r = await client.get("/api/me", headers={"X-Telegram-Init-Data": old})
+    assert r.status == 401 and (await r.json())["code"] == "expired"
+
+
+async def test_no_file_ids_and_signed_covers(client, db, session):
+    a = await db.add_artist("Pic", photo_file_id="secretfileid")
+    h = headers(USER_ID)
+    body = await (await client.get("/api/artists", headers=h)).text()
+    assert "secretfileid" not in body
+    url = json.loads(body)[0]["cover_url"]
+    assert url.startswith(f"/api/cover/artist/{a}?s=")
+    assert (await client.get(f"/api/cover/artist/{a}")).status == 404  # unsigned
+    assert (await client.get(f"/api/cover/artist/{a}?s=0000")).status == 404  # forged
+
+
+async def test_send_rate_limit_and_body_limits(client, catalog):
+    h = headers(USER_ID)
+    for _ in range(10):
+        assert (await client.post("/api/send", headers=h, json={"song_ids": [catalog["songs"][0]]})).status == 200
+    r = await client.post("/api/send", headers=h, json={"song_ids": [catalog["songs"][0]]})
+    assert r.status == 429
+    r = await client.post("/api/send", headers=headers(USER_ID + 1), json={"song_ids": list(range(500))})
+    assert r.status == 400
+    r = await client.post("/api/send", headers=headers(USER_ID + 2), data=b"x" * (70 * 1024),
+                          skip_auto_headers=["Content-Type"])
+    assert r.status == 413

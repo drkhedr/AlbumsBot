@@ -6,13 +6,14 @@ import html
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.filters import Command, CommandObject, CommandStart, StateFilter
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from ..config import Config
 from ..db import Database
 from ..delivery import send_songs
+from ..links import parse_payload
 from ..keyboards import GetAlbum, GetSong, Nav, albums_kb, artists_kb, songs_kb, webapp_button
 
 router = Router(name="user")
@@ -79,6 +80,33 @@ async def start_text(db: Database, first_name: str | None) -> str:
     return template.replace("{name}", html.escape(first_name or "there"))
 
 
+@router.message(CommandStart(deep_link=True))
+async def start_deep_link(message: Message, command: CommandObject, db: Database, config: Config, bot: Bot) -> None:
+    """t.me/<bot>?start=song_12 | album_3 | artist_1: open the bot straight on that item."""
+    target = parse_payload(command.args)
+    uid = message.from_user.id
+    if target is None:
+        return await start(message, db, config)
+    kind, item_id = target
+    if kind == "song":
+        song = await db.get_song(item_id)
+        if not song:
+            await message.answer("😕 This song is no longer available.")
+            return await start(message, db, config)
+        await message.answer(f"🎵 <b>{html.escape(song['title'])}</b>\n💿 {html.escape(song['album_title'])} · "
+                             f"🎤 {html.escape(song['artist_name'])}")
+        await send_songs(bot, db, uid, [song], source="bot", kind="song", protect=config.protect_content)
+        return
+    if kind == "album":
+        result = await render_album(db, config, uid, item_id)
+    else:
+        result = await render_artist(db, config, uid, item_id) if await db.get_artist(item_id) else None
+    if result is None:
+        await message.answer("😕 This link no longer works.")
+        return await start(message, db, config)
+    await message.answer(result[0], reply_markup=result[1])
+
+
 @router.message(CommandStart())
 async def start(message: Message, db: Database, config: Config) -> None:
     greeting = await start_text(db, message.from_user.first_name)
@@ -125,23 +153,23 @@ async def navigate(cb: CallbackQuery, callback_data: Nav, db: Database, config: 
 
 
 @router.callback_query(GetSong.filter())
-async def get_song(cb: CallbackQuery, callback_data: GetSong, db: Database, bot: Bot) -> None:
+async def get_song(cb: CallbackQuery, callback_data: GetSong, db: Database, bot: Bot, config: Config) -> None:
     song = await db.get_song(callback_data.id)
     if not song:
         await cb.answer("This song is no longer available.", show_alert=True)
         return
     await cb.answer(f"🎵 Sending {song['title']}…")
-    await send_songs(bot, db, cb.from_user.id, [song], source="bot", kind="song")
+    await send_songs(bot, db, cb.from_user.id, [song], source="bot", kind="song", protect=config.protect_content)
 
 
 @router.callback_query(GetAlbum.filter())
-async def get_album(cb: CallbackQuery, callback_data: GetAlbum, db: Database, bot: Bot) -> None:
+async def get_album(cb: CallbackQuery, callback_data: GetAlbum, db: Database, bot: Bot, config: Config) -> None:
     songs = await db.list_songs(callback_data.id)
     if not songs:
         await cb.answer("This album has no songs yet.", show_alert=True)
         return
     await cb.answer(f"⬇️ Sending {len(songs)} songs…")
-    await send_songs(bot, db, cb.from_user.id, songs, source="bot", kind="album")
+    await send_songs(bot, db, cb.from_user.id, songs, source="bot", kind="album", protect=config.protect_content)
 
 
 async def _search(message: Message, query: str, db: Database, config: Config) -> None:

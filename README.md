@@ -15,6 +15,8 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Get one song | ✅ tap the song | ✅ ⬇️ button |
 | Get a whole album | ✅ "Get all N songs" | ✅ "Get all" / main button |
 | Pick several songs or albums at once | | ✅ checkboxes |
+| Protected songs (no forwarding or saving) | ✅ | ✅ |
+| Share links that open the bot on a song or album | ✅ 🔗 buttons | ✅ 🔗 buttons |
 | Search | ✅ type any text or `/search` | ✅ search bar |
 | Admin: statistics | ✅ `/stats` | ✅ dashboard with 14-day chart |
 | Admin: add artist / album / songs | ✅ guided steps, send or forward audio files | ✅ forms, multi-file upload |
@@ -25,6 +27,7 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 Notes:
 - Add as many artists as you like. While there is only one, the bot skips the artist list and shows that artist's albums straight away; once you add a second, users choose the artist first.
 - Songs are stored on Telegram's servers (the bot keeps each file's `file_id`), so delivery is instant and the server needs no media storage. A full album is sent as groups of up to 10 audio files.
+- **Protected content:** songs are sent with Telegram's content protection, so they can't be forwarded or saved (`PROTECT_CONTENT=0` turns this off). To share, users tap **🔗 Share**, which shares a link instead: `https://t.me/<your_bot>?start=song_12` sends that song when opened, `?start=album_3` opens the album and `?start=artist_1` opens the artist. Protection stops forwarding and saving inside Telegram; it can't stop someone recording their screen or sound.
 - Everything lives in one SQLite file. A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
 - Statistics: total, new and active users, songs delivered (via chat vs. app), full-album requests, top songs, top albums, recent users, and downloads per day.
 
@@ -71,6 +74,27 @@ curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | 
 - Use `DOMAIN=none` to run the chat bot only, without the Mini App.
 - `BRANCH=...` installs another branch (the installer uses `main` by default).
 
+### Behind Cloudflare (orange-cloud proxy)
+
+The installer detects when your domain's DNS record is proxied by Cloudflare and configures Caddy for it: it serves both HTTP and HTTPS **without redirecting**, which is what caused the "too many redirects" error in Cloudflare's Flexible mode. If you installed before this fix, run the install command again to update the configuration.
+
+It works with Cloudflare's default **Automatic** SSL/TLS mode, so you can leave that setting alone: whichever mode Cloudflare picks (Flexible or Full), the server answers on both HTTP and HTTPS without redirecting, so there's no loop. If you prefer to choose the mode yourself (dashboard → your domain → **SSL/TLS → Overview**):
+
+| Cloudflare mode | Works? | Notes |
+|---|---|---|
+| **Automatic** (default) | ✅ | Cloudflare checks your server and uses Full or Flexible; both work. |
+| **Full** | ✅ | Traffic to your server is encrypted with a self-signed certificate Caddy creates. Nothing else to do. |
+| **Full (strict)** | ✅ with an Origin Certificate | Create one in **SSL/TLS → Origin Server → Create Certificate**, save the certificate and private key on the server, then re-run the installer with `CF_ORIGIN_CERT=/root/cert.pem CF_ORIGIN_KEY=/root/key.pem`. Without it you'll get error 526. |
+| Flexible | ✅ | Traffic between Cloudflare and your server is unencrypted. |
+
+```bash
+# Full (strict) with a Cloudflare Origin Certificate:
+curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | \
+  sudo CF_ORIGIN_CERT=/root/cert.pem CF_ORIGIN_KEY=/root/key.pem bash
+```
+
+The server also refuses connections that don't come from Cloudflare, so it can't be reached around Cloudflare (`CF_ONLY=no` turns this off). Detection compares the domain's IPs with [Cloudflare's published ranges](https://www.cloudflare.com/ips/). Force it with `CLOUDFLARE=yes` or turn it off with `CLOUDFLARE=no` (for a grey-cloud, DNS-only record Caddy gets a normal Let's Encrypt certificate).
+
 ## 3. Other ways to run
 
 ### Docker
@@ -103,6 +127,9 @@ python -m albumsbot.main
 | `BACKUP_INTERVAL_HOURS` | no | How often the database is sent to admins silently (default `24`, `0` turns it off) |
 | `STORAGE_CHAT_ID` | no | Private channel where the bot is admin; files uploaded from the web admin panel are stored there. Default: the uploading admin's own chat with the bot |
 | `WEBHOOK_BASE_URL`, `WEBHOOK_SECRET` | no | Use a webhook (`{WEBHOOK_BASE_URL}/telegram/webhook`) instead of long polling |
+| `PROTECT_CONTENT` | no | `1` (default) sends songs protected: no forwarding or saving. `0` turns it off |
+| `INIT_DATA_MAX_AGE` | no | Seconds a Mini App session stays valid (default `3600`) |
+| `API_RATE_PER_MINUTE`, `SEND_RATE_PER_MINUTE` | no | Per-user limits (defaults `120` and `10`) |
 | `DEV_MODE`, `DEV_USER_ID` | no | Local testing only: open the Mini App in a normal browser as this user. **Never enable in production.** |
 
 ## Hosting the Mini App
@@ -112,9 +139,17 @@ Telegram only opens Mini Apps over HTTPS. The bot's built-in web server serves t
 - The one-line installer does this for you with Caddy.
 - Otherwise use any reverse proxy to `http://127.0.0.1:8080`, or a tunnel such as `cloudflared tunnel --url http://localhost:8080` while testing.
 
-When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app and adds **📱 Open app** buttons next to the inline keyboards. Optionally, also register the app with @BotFather (`/newapp`) to get a `t.me/yourbot/app` link; the app understands `startapp=album_ID` and `startapp=artist_ID` deep links.
+When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app and adds **📱 Open app** buttons next to the inline keyboards. Optionally, also register the app with @BotFather (`/newapp`) to get a `t.me/yourbot/app` link; the app understands `startapp=song_ID`, `startapp=album_ID` and `startapp=artist_ID` deep links (a song link opens its album with the song highlighted).
 
-Security: every API request carries Telegram's signed `initData`, which the server checks against your bot token (HMAC-SHA256, max age 24 h). Admin endpoints also check the user id against `ADMIN_IDS`.
+## Security
+
+- **Signed sessions.** Every Mini App API call carries Telegram's `initData`. The server checks its HMAC-SHA256 signature against your bot token (constant-time compare), rejects duplicate fields, malformed data and an `auth_date` in the future, and rejects sessions older than `INIT_DATA_MAX_AGE` seconds (default **3600**, one hour; it can't be turned off). When a session expires the app asks the user to close and reopen it, which gives it fresh `initData`.
+- **Admins** are recognised only by the signed user id matched against `ADMIN_IDS`, for both the chat panel and the `/api/admin/*` endpoints.
+- **Rate limits** per user: `API_RATE_PER_MINUTE` (default 120) API calls and `SEND_RATE_PER_MINUTE` (default 10) song-sending requests per minute. Listener requests are limited to 64 KB, and at most 200 songs per request.
+- **Browser hardening:** a strict Content-Security-Policy (only this site's scripts plus Telegram's SDK, framing only by Telegram Web), `nosniff`, `no-referrer`, HSTS, and `no-store` caching for API responses. All text from the database is HTML-escaped before it's shown.
+- **No file ids leak:** the API never returns Telegram `file_id`s. Cover images are served through links signed with an HMAC, so they can't be enumerated.
+- **Behind Cloudflare,** the installer only accepts connections from Cloudflare's IP ranges (`CF_ONLY=yes`), so nobody can reach the server directly over plain HTTP around Cloudflare. Telegram itself always opens the app over HTTPS. Cloudflare's Automatic mode should pick Full, because the server offers HTTPS, which encrypts the Cloudflare-to-server leg too. Pick Full or Full (strict) yourself if you want that guaranteed.
+- `DEV_MODE` skips the signature check for local testing only. Never set it on a server.
 
 ## Using it
 

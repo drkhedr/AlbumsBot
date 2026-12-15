@@ -43,7 +43,13 @@ class Config:
     webhook_secret: str | None = None
     # Lets you open the Mini App in a normal browser as this user id. Never enable in production.
     dev_user_id: int | None = None
-    init_data_max_age: int = 24 * 3600
+    # Send songs with Telegram's content protection (no forwarding or saving).
+    protect_content: bool = True
+    # Mini App sessions (Telegram initData) older than this many seconds are rejected.
+    init_data_max_age: int = 3600
+    # Per-user API limits: requests per minute, and song-sending requests per minute.
+    api_rate_per_minute: int = 120
+    send_rate_per_minute: int = 10
     # Send the SQLite database to every admin (silently) this often. 0 disables automatic backups.
     backup_interval_hours: float = 24
 
@@ -51,7 +57,7 @@ class Config:
         return user_id is not None and user_id in self.admin_ids
 
 
-def load_config() -> Config:
+def load_config() -> Config:  # noqa: C901
     load_dotenv()
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
@@ -61,6 +67,9 @@ def load_config() -> Config:
         webapp_url += "/"
     storage = os.getenv("STORAGE_CHAT_ID", "").strip()
     dev_user = os.getenv("DEV_USER_ID", "").strip()
+    max_age = int(os.getenv("INIT_DATA_MAX_AGE", "3600"))
+    if max_age <= 0:
+        raise SystemExit("INIT_DATA_MAX_AGE must be a positive number of seconds.")
     return Config(
         bot_token=token,
         admin_ids=_parse_ids(os.getenv("ADMIN_IDS")),
@@ -72,5 +81,9 @@ def load_config() -> Config:
         webhook_base_url=(os.getenv("WEBHOOK_BASE_URL", "").strip().rstrip("/") or None),
         webhook_secret=os.getenv("WEBHOOK_SECRET", "").strip() or None,
         backup_interval_hours=float(os.getenv("BACKUP_INTERVAL_HOURS", "24") or 0),
+        protect_content=_bool(os.getenv("PROTECT_CONTENT"), default=True),
+        init_data_max_age=int(os.getenv("INIT_DATA_MAX_AGE", "3600")),
+        api_rate_per_minute=int(os.getenv("API_RATE_PER_MINUTE", "120")),
+        send_rate_per_minute=int(os.getenv("SEND_RATE_PER_MINUTE", "10")),
         dev_user_id=int(dev_user) if dev_user and _bool(os.getenv("DEV_MODE")) else None,
     )
