@@ -144,7 +144,7 @@ When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app 
 - **Rate limits** per user: `API_RATE_PER_MINUTE` (default 120) API calls and `SEND_RATE_PER_MINUTE` (default 10) song-sending requests per minute. Listener requests are limited to 64 KB, and at most 200 songs per request.
 - **Browser hardening:** a strict Content-Security-Policy (only this site's scripts plus Telegram's SDK, framing only by Telegram Web), `nosniff`, `no-referrer`, HSTS, and `no-store` caching for API responses. All text from the database is HTML-escaped before it's shown.
 - **No file ids leak:** the API never returns Telegram `file_id`s. Cover images are served through links signed with an HMAC, so they can't be enumerated.
-- **Behind Cloudflare,** the installer only accepts connections from Cloudflare's IP ranges (`CF_ONLY=yes`), so nobody can reach the server directly over plain HTTP around Cloudflare. Telegram itself always opens the app over HTTPS. Cloudflare's Automatic mode upgrades the Cloudflare-to-server leg to HTTPS (Full) because the server offers it; pick Full or Full (strict) yourself if you want that guaranteed.
+- **Behind Cloudflare,** the installer only accepts connections from Cloudflare's IP ranges (`CF_ONLY=yes`), so nobody can reach the server directly over plain HTTP around Cloudflare. Telegram itself always opens the app over HTTPS. Cloudflare's Automatic mode should pick Full, because the server offers HTTPS, which encrypts the Cloudflare-to-server leg too. Pick Full or Full (strict) yourself if you want that guaranteed.
 - `DEV_MODE` skips the signature check for local testing only. Never set it on a server.
 
 ## Using it
