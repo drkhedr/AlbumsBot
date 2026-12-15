@@ -23,8 +23,20 @@
     if (body && !(body instanceof FormData)) { headers["Content-Type"] = "application/json"; body = JSON.stringify(body); }
     const res = await fetch(path, { method: opts.method || "GET", headers, body });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      showSessionError(data);
+      throw Object.assign(new Error(data.error || "Unauthorized"), { session: true });
+    }
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data;
+  }
+
+  // An expired or invalid session can't be fixed from inside the page: ask the user to reopen the app.
+  function showSessionError(data) {
+    setMainButton(null);
+    view.innerHTML = `<div class="empty">🔒 ${esc(data.error || "Please reopen the app from the bot.")}
+      ${tg?.close ? `<br><br><button class="btn" id="close-app">Close app</button>` : ""}</div>`;
+    $("#close-app")?.addEventListener("click", () => tg.close());
   }
 
   // ---- UI helpers ----------------------------------------------------------------
@@ -37,8 +49,7 @@
   const notify = (t) => tg?.HapticFeedback?.notificationOccurred?.(t);
   const initials = (s) => esc((s || "?").trim().slice(0, 1).toUpperCase());
   const cover = (kind, item, cls = "cover") => {
-    const has = kind === "album" ? item.cover_file_id : item.photo_file_id;
-    return has ? `<img class="${cls}" src="/api/cover/${kind}/${item.id}" alt="" loading="lazy">`
+    return item.cover_url ? `<img class="${cls}" src="${esc(item.cover_url)}" alt="" loading="lazy">`
                : `<div class="${cls}">${initials(item.title || item.name)}</div>`;
   };
   const fmtDur = (s) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "");
@@ -118,7 +129,7 @@
     if (state.tab === "admin") return renderAdmin();
     const top = state.stack[state.stack.length - 1];
     const fn = { home: renderHome, artist: renderArtist, album: renderAlbum, search: renderSearch }[top.name];
-    try { await fn(top.params, keepData); } catch (e) { view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
+    try { await fn(top.params, keepData); } catch (e) { if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
     window.scrollTo(0, 0);
   }
 
@@ -266,7 +277,7 @@
     body.innerHTML = `<div class="empty">Loading…</div>`;
     try {
       await { stats: adminStats, artist: adminArtist, album: adminAlbum, songs: adminSongs, manage: adminManage, settings: adminSettings }[adminState.section](body);
-    } catch (e) { body.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
+    } catch (e) { if (!e.session) body.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
   }
 
   async function adminStats(body) {
@@ -451,7 +462,8 @@
       const me = await api("/api/me");
       state.me = me.user; state.isAdmin = me.is_admin;
     } catch (e) {
-      view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; return;
+      if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`;
+      return;
     }
     $("#tabs").hidden = !state.isAdmin;
     // Deep links: ?album=ID, ?artist=ID, ?admin=1 (also via Telegram start_param "album_ID").

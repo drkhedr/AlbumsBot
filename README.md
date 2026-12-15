@@ -90,7 +90,7 @@ curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | 
   sudo CF_ORIGIN_CERT=/root/cert.pem CF_ORIGIN_KEY=/root/key.pem bash
 ```
 
-Detection compares the domain's IPs with [Cloudflare's published ranges](https://www.cloudflare.com/ips/). Force it with `CLOUDFLARE=yes` or turn it off with `CLOUDFLARE=no` (for a grey-cloud, DNS-only record Caddy gets a normal Let's Encrypt certificate).
+The server also refuses connections that don't come from Cloudflare, so it can't be reached around Cloudflare (`CF_ONLY=no` turns this off). Detection compares the domain's IPs with [Cloudflare's published ranges](https://www.cloudflare.com/ips/). Force it with `CLOUDFLARE=yes` or turn it off with `CLOUDFLARE=no` (for a grey-cloud, DNS-only record Caddy gets a normal Let's Encrypt certificate).
 
 ## 3. Other ways to run
 
@@ -124,6 +124,8 @@ python -m albumsbot.main
 | `BACKUP_INTERVAL_HOURS` | no | How often the database is sent to admins silently (default `24`, `0` turns it off) |
 | `STORAGE_CHAT_ID` | no | Private channel where the bot is admin; files uploaded from the web admin panel are stored there. Default: the uploading admin's own chat with the bot |
 | `WEBHOOK_BASE_URL`, `WEBHOOK_SECRET` | no | Use a webhook (`{WEBHOOK_BASE_URL}/telegram/webhook`) instead of long polling |
+| `INIT_DATA_MAX_AGE` | no | Seconds a Mini App session stays valid (default `3600`) |
+| `API_RATE_PER_MINUTE`, `SEND_RATE_PER_MINUTE` | no | Per-user limits (defaults `120` and `10`) |
 | `DEV_MODE`, `DEV_USER_ID` | no | Local testing only: open the Mini App in a normal browser as this user. **Never enable in production.** |
 
 ## Hosting the Mini App
@@ -135,7 +137,15 @@ Telegram only opens Mini Apps over HTTPS. The bot's built-in web server serves t
 
 When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app and adds **📱 Open app** buttons next to the inline keyboards. Optionally, also register the app with @BotFather (`/newapp`) to get a `t.me/yourbot/app` link; the app understands `startapp=album_ID` and `startapp=artist_ID` deep links.
 
-Security: every API request carries Telegram's signed `initData`, which the server checks against your bot token (HMAC-SHA256, max age 24 h). Admin endpoints also check the user id against `ADMIN_IDS`.
+## Security
+
+- **Signed sessions.** Every Mini App API call carries Telegram's `initData`. The server checks its HMAC-SHA256 signature against your bot token (constant-time compare), rejects duplicate fields, malformed data and an `auth_date` in the future, and rejects sessions older than `INIT_DATA_MAX_AGE` seconds (default **3600**, one hour; it can't be turned off). When a session expires the app asks the user to close and reopen it, which gives it fresh `initData`.
+- **Admins** are recognised only by the signed user id matched against `ADMIN_IDS`, for both the chat panel and the `/api/admin/*` endpoints.
+- **Rate limits** per user: `API_RATE_PER_MINUTE` (default 120) API calls and `SEND_RATE_PER_MINUTE` (default 10) song-sending requests per minute. Listener requests are limited to 64 KB, and at most 200 songs per request.
+- **Browser hardening:** a strict Content-Security-Policy (only this site's scripts plus Telegram's SDK, framing only by Telegram Web), `nosniff`, `no-referrer`, HSTS, and `no-store` caching for API responses. All text from the database is HTML-escaped before it's shown.
+- **No file ids leak:** the API never returns Telegram `file_id`s. Cover images are served through links signed with an HMAC, so they can't be enumerated.
+- **Behind Cloudflare,** the installer only accepts connections from Cloudflare's IP ranges (`CF_ONLY=yes`), so nobody can reach the server directly over plain HTTP around Cloudflare. Telegram itself always opens the app over HTTPS. Cloudflare's Automatic mode upgrades the Cloudflare-to-server leg to HTTPS (Full) because the server offers it; pick Full or Full (strict) yourself if you want that guaranteed.
+- `DEV_MODE` skips the signature check for local testing only. Never set it on a server.
 
 ## Using it
 
