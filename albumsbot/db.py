@@ -88,6 +88,7 @@ class Database:
         self.conn.row_factory = aiosqlite.Row
         await self.conn.executescript(SCHEMA)
         await self._migrate()
+        await self.conn.commit()  # WAL can't be switched on inside the migration's transaction
         await self.conn.execute("PRAGMA journal_mode = WAL")
         await self.conn.commit()
 
@@ -97,6 +98,15 @@ class Database:
             columns = {row[1] for row in await cur.fetchall()}
         if "lang" not in columns:  # the user's chosen language; NULL = follow their Telegram app
             await self.conn.execute("ALTER TABLE users ADD COLUMN lang TEXT")
+        # Songs sent to the bot together used to all get track 1 (a race in numbering). Renumber
+        # only albums with repeated track numbers, keeping their current order.
+        async with self.conn.execute(
+            """SELECT id, ROW_NUMBER() OVER (PARTITION BY album_id ORDER BY track_no, id) AS n FROM songs
+               WHERE album_id IN (SELECT album_id FROM songs GROUP BY album_id
+                                  HAVING COUNT(*) > COUNT(DISTINCT track_no))""") as cur:
+            renumber = [(row[1], row[0]) for row in await cur.fetchall()]
+        if renumber:
+            await self.conn.executemany("UPDATE songs SET track_no = ? WHERE id = ?", renumber)
 
     async def close(self) -> None:
         if self.conn:
@@ -223,12 +233,17 @@ class Database:
 
     async def add_song(self, album_id: int, title: str, file_id: str, file_unique_id: str | None = None,
                        duration: int | None = None, track_no: int | None = None) -> int:
-        if track_no is None:
-            track_no = await self.next_track_no(album_id)
+        """Add a song; without track_no it goes last. The number is picked inside the INSERT itself,
+        so songs added at the same moment (an admin sending many files at once) get distinct numbers."""
         return await self._write(
             """INSERT INTO songs (album_id, title, track_no, file_id, file_unique_id, duration)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (album_id, title.strip(), track_no, file_id, file_unique_id, duration))
+               SELECT ?, ?, COALESCE(?, (SELECT COALESCE(MAX(track_no), 0) + 1 FROM songs WHERE album_id = ?)),
+                      ?, ?, ?""",
+            (album_id, title.strip(), track_no, album_id, file_id, file_unique_id, duration))
+
+    async def count_songs(self, album_id: int) -> int:
+        row = await self._one("SELECT COUNT(*) AS n FROM songs WHERE album_id = ?", (album_id,))
+        return row["n"]
 
     async def update_song(self, song_id: int, **fields: Any) -> None:
         await self._update("songs", song_id, fields, {"title", "track_no", "album_id"})

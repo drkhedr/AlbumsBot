@@ -335,7 +335,7 @@ async def _start_songs_for(message: Message, state: FSMContext, db: Database, al
         await message.answer(t("adm_album_not_found"))
         return
     await state.set_state(AddSongs.files)
-    await state.set_data({"album_id": album_id, "added": 0})
+    await state.set_data({"album_id": album_id, "before": await db.count_songs(album_id)})
     await message.answer(
         intro + t("adm_send_songs", title=html.escape(album["title"])))
 
@@ -358,18 +358,20 @@ async def add_song_file(message: Message, state: FSMContext, db: Database) -> No
     data = await state.get_data()
     media = message.audio or message.document
     title = _song_title(message)
-    track = await db.next_track_no(data["album_id"])
-    await db.add_song(data["album_id"], title, media.file_id, media.file_unique_id,
-                      getattr(media, "duration", None), track)
-    await state.update_data(added=data.get("added", 0) + 1)
-    await message.reply(f"✅ {track}. {html.escape(title)}")
+    # Files sent together arrive at the same moment, so the track number comes from the INSERT
+    # itself and nothing is counted in the shared FSM data (that would race too).
+    song_id = await db.add_song(data["album_id"], title, media.file_id, media.file_unique_id,
+                                getattr(media, "duration", None))
+    song = await db.get_song(song_id)
+    await message.reply(f"✅ {song['track_no']}. {html.escape(title)}")
 
 
 @router.message(AddSongs.files, Command("done"))
 async def add_songs_done(message: Message, state: FSMContext, db: Database, config: Config) -> None:
     data = await state.get_data()
     await state.clear()
-    await message.answer(t("adm_songs_added", n=data.get("added", 0)))
+    added = max(0, await db.count_songs(data["album_id"]) - data.get("before", 0))
+    await message.answer(t("adm_songs_added", n=added))
     result = await render_album(db, config, message.from_user.id, data["album_id"])
     if result:
         await message.answer(result[0], reply_markup=result[1])
