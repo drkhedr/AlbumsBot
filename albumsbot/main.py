@@ -19,19 +19,24 @@ from .backup import backup_loop
 from .config import Config, load_config
 from .db import Database
 from .handlers import admin, user
+from .i18n import DEFAULT_LANG, detect, set_lang, t
 from .web.server import create_app
 
 log = logging.getLogger("albumsbot")
 
 
 class TrackUsersMiddleware(BaseMiddleware):
-    """Records every user who interacts with the bot (for statistics)."""
+    """Records every user who interacts with the bot (for statistics) and picks their language."""
 
     async def __call__(self, handler: Callable[[TelegramObject, dict], Awaitable[Any]],
                        event: TelegramObject, data: dict[str, Any]) -> Any:
         u: User | None = data.get("event_from_user")
         if u and not u.is_bot:
-            await data["db"].touch_user(u.id, u.username, u.first_name, u.last_name, u.language_code)
+            db = data["db"]
+            await db.touch_user(u.id, u.username, u.first_name, u.last_name, u.language_code)
+            set_lang(detect(u.language_code, await db.get_user_lang(u.id)))
+        else:
+            set_lang(DEFAULT_LANG)
         return await handler(event, data)
 
 
@@ -45,20 +50,21 @@ def build_dispatcher(config: Config, db: Database) -> Dispatcher:
     return dp
 
 
+def _commands(lang: str, admin: bool) -> list[BotCommand]:
+    names = ["start", "search", "language", "help"] + (["admin", "stats", "backup", "cancel"] if admin else [])
+    return [BotCommand(command=n, description=t(f"cmd_{n}", lang)) for n in names]
+
+
 async def setup_bot_ui(bot: Bot, config: Config) -> None:
-    commands = [BotCommand(command="start", description="Browse artists and albums"),
-                BotCommand(command="search", description="Search songs and albums"),
-                BotCommand(command="help", description="How to use the bot")]
-    await bot.set_my_commands(commands)
-    admin_commands = commands + [BotCommand(command="admin", description="Admin panel"),
-                                 BotCommand(command="stats", description="Statistics"),
-                                 BotCommand(command="backup", description="Send me a database backup now"),
-                                 BotCommand(command="cancel", description="Cancel admin action")]
-    for admin_id in config.admin_ids:
-        try:
-            await bot.set_my_commands(admin_commands, scope=BotCommandScopeChat(chat_id=admin_id))
-        except Exception:  # admin hasn't started the bot yet
-            log.warning("Could not set admin commands for %s (have they pressed Start?)", admin_id)
+    # English is the default; Telegram shows the Arabic list to users whose app is in Arabic.
+    for lang, code in (("en", None), ("ar", "ar")):
+        await bot.set_my_commands(_commands(lang, False), language_code=code)
+        for admin_id in config.admin_ids:
+            try:
+                await bot.set_my_commands(_commands(lang, True), scope=BotCommandScopeChat(chat_id=admin_id),
+                                          language_code=code)
+            except Exception:  # admin hasn't started the bot yet
+                log.warning("Could not set admin commands for %s (have they pressed Start?)", admin_id)
     if config.webapp_url:
         await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
             text="Open app", web_app=WebAppInfo(url=config.webapp_url)))

@@ -87,8 +87,16 @@ class Database:
         self.conn = await aiosqlite.connect(self.path)
         self.conn.row_factory = aiosqlite.Row
         await self.conn.executescript(SCHEMA)
+        await self._migrate()
         await self.conn.execute("PRAGMA journal_mode = WAL")
         await self.conn.commit()
+
+    async def _migrate(self) -> None:
+        """Add columns introduced after the first release to existing databases."""
+        async with self.conn.execute("PRAGMA table_info(users)") as cur:
+            columns = {row[1] for row in await cur.fetchall()}
+        if "lang" not in columns:  # the user's chosen language; NULL = follow their Telegram app
+            await self.conn.execute("ALTER TABLE users ADD COLUMN lang TEXT")
 
     async def close(self) -> None:
         if self.conn:
@@ -139,6 +147,13 @@ class Database:
                    language_code=excluded.language_code, last_seen=datetime('now')""",
             (user_id, username, first_name, last_name, language_code),
         )
+
+    async def get_user_lang(self, user_id: int) -> str | None:
+        row = await self._one("SELECT lang FROM users WHERE id = ?", (user_id,))
+        return row["lang"] if row else None
+
+    async def set_user_lang(self, user_id: int, lang: str | None) -> None:
+        await self._write("UPDATE users SET lang = ? WHERE id = ?", (lang, user_id))
 
     # ---- artists -------------------------------------------------------------
     async def list_artists(self) -> list[dict]:
