@@ -11,8 +11,8 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ParseMode
-from aiogram.methods import (AnswerCallbackQuery, EditMessageText, SendAudio, SendMediaGroup, SendMessage,
-                             SendPhoto, TelegramMethod)
+from aiogram.methods import (AnswerCallbackQuery, EditMessageText, SendAudio, SendDocument, SendMediaGroup,
+                             SendMessage, SendPhoto, TelegramMethod)
 from aiogram.types import Audio, Chat, Message, PhotoSize
 
 from albumsbot.config import Config
@@ -48,6 +48,8 @@ class MockSession(BaseSession):
         if isinstance(method, SendPhoto):
             n = next(_ids)
             return _msg(int(method.chat_id), photo=[PhotoSize(file_id=f"pho{n}", file_unique_id=f"p{n}", width=1, height=1)])
+        if isinstance(method, SendDocument):
+            return _msg(int(method.chat_id))
         if isinstance(method, AnswerCallbackQuery):
             return True
         return True

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import os
@@ -14,9 +15,11 @@ from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.types import BufferedInputFile
 from aiohttp import web
 
+from ..backup import LAST_BACKUP_KEY, send_backup
 from ..config import Config
 from ..db import Database
 from ..delivery import send_songs
+from ..handlers.user import DEFAULT_START_MESSAGE, START_MESSAGE_KEY
 from .auth import InvalidInitData, validate_init_data
 
 log = logging.getLogger(__name__)
@@ -192,6 +195,54 @@ async def cover(request: web.Request) -> web.Response:
 @routes.get("/api/admin/stats")
 async def admin_stats(request: web.Request) -> web.Response:
     return web.json_response(await request.app[DB].stats())
+
+
+@routes.get("/api/admin/settings")
+async def admin_settings(request: web.Request) -> web.Response:
+    db, config = request.app[DB], request.app[CONFIG]
+    last = await db.get_setting(LAST_BACKUP_KEY)
+    return web.json_response({
+        "start_message": await db.get_setting(START_MESSAGE_KEY) or DEFAULT_START_MESSAGE,
+        "default_start_message": DEFAULT_START_MESSAGE,
+        "backup_interval_hours": config.backup_interval_hours,
+        "last_backup_at": int(last) if last else None,
+    })
+
+
+@routes.put("/api/admin/settings")
+async def admin_save_settings(request: web.Request) -> web.Response:
+    """Save the start message. It is first sent to the admin as a preview, so Telegram validates the HTML."""
+    db, bot = request.app[DB], request.app[BOT]
+    body = await request.json()
+    text = str(body.get("start_message") or "").strip()
+    if not text or text == DEFAULT_START_MESSAGE:
+        await db.set_setting(START_MESSAGE_KEY, None)
+        return web.json_response({"ok": True, "reset": True})
+    if len(text) > 3500:
+        return _json_error(400, "The message is too long (max 3500 characters)")
+    user = request[USER]
+    preview = text.replace("{name}", html.escape(user.get("first_name") or "there"))
+    try:
+        await bot.send_message(int(user["id"]), f"✏️ New start message preview:\n\n{preview}",
+                               disable_notification=True)
+    except TelegramForbiddenError:
+        pass  # admin never started the bot; can't preview, save anyway
+    except TelegramAPIError as e:
+        return _json_error(400, f"Telegram can't display this message: {e}. Check the HTML tags.")
+    await db.set_setting(START_MESSAGE_KEY, text)
+    return web.json_response({"ok": True})
+
+
+@routes.post("/api/admin/backup")
+async def admin_backup(request: web.Request) -> web.Response:
+    db, bot, config = request.app[DB], request.app[BOT], request.app[CONFIG]
+    try:
+        sent = await send_backup(bot, db, config, [int(request[USER]["id"])])
+    except TelegramAPIError as e:
+        return _json_error(502, f"Telegram error: {e}")
+    if not sent:
+        return _json_error(403, "I can't message you yet. Open the bot chat and press Start, then try again.")
+    return web.json_response({"ok": True})
 
 
 async def _read_form(request: web.Request) -> tuple[dict[str, str], tuple[str, bytes] | None]:

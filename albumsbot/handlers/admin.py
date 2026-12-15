@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import os
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.filters import Command, Filter, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -15,7 +15,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from ..config import Config
 from ..db import Database
 from ..keyboards import PAGE_SIZE, AdminAct, Nav
-from .user import render_album, render_artist, render_home
+from ..backup import send_backup
+from .user import START_MESSAGE_KEY, render_album, render_artist, render_home, start_text
 
 router = Router(name="admin")
 
@@ -44,6 +45,10 @@ class AddSongs(StatesGroup):
     files = State()
 
 
+class EditStart(StatesGroup):
+    text = State()
+
+
 # ---- menu & stats -----------------------------------------------------------
 
 def menu_kb(config: Config) -> InlineKeyboardMarkup:
@@ -52,6 +57,8 @@ def menu_kb(config: Config) -> InlineKeyboardMarkup:
     b.row(InlineKeyboardButton(text="➕ Artist", callback_data=AdminAct(action="add_artist").pack()),
           InlineKeyboardButton(text="➕ Album", callback_data=AdminAct(action="add_album").pack()),
           InlineKeyboardButton(text="➕ Songs", callback_data=AdminAct(action="add_songs").pack()))
+    b.row(InlineKeyboardButton(text="✏️ Start message", callback_data=AdminAct(action="start_msg").pack()),
+          InlineKeyboardButton(text="🗄 Backup now", callback_data=AdminAct(action="backup").pack()))
     if config.webapp_url:
         b.row(InlineKeyboardButton(text="📱 Admin web panel", web_app=WebAppInfo(url=config.webapp_url + "?admin=1")))
     b.row(InlineKeyboardButton(text="🎵 Browse library (edit/delete)", callback_data=Nav(level="home").pack()))
@@ -59,7 +66,8 @@ def menu_kb(config: Config) -> InlineKeyboardMarkup:
 
 
 MENU_TEXT = ("🛠 <b>Admin panel</b>\n\nAdd artists, albums and songs, or browse the library to delete items "
-             "(admins see 🗑 buttons there). /cancel stops any action.")
+             "(admins see 🗑 buttons there). Edit the start message, or get a database backup "
+             "(backups are also sent to admins automatically and silently). /cancel stops any action.")
 
 
 @router.message(Command("admin"))
@@ -116,6 +124,59 @@ async def stats_cmd(message: Message, db: Database) -> None:
 async def stats_cb(cb: CallbackQuery, db: Database) -> None:
     await cb.message.answer(format_stats(await db.stats()))
     await cb.answer()
+
+
+# ---- backup ---------------------------------------------------------------------
+
+async def _backup(message: Message, bot: Bot, db: Database, config: Config, chat_id: int) -> None:
+    n = await send_backup(bot, db, config, [chat_id])
+    if not n:
+        await message.answer("⚠️ The backup could not be sent. Check the logs.")
+
+
+@router.message(Command("backup"))
+async def backup_cmd(message: Message, bot: Bot, db: Database, config: Config) -> None:
+    await _backup(message, bot, db, config, message.chat.id)
+
+
+@router.callback_query(AdminAct.filter(F.action == "backup"))
+async def backup_cb(cb: CallbackQuery, bot: Bot, db: Database, config: Config) -> None:
+    await cb.answer("Preparing backup…")
+    await _backup(cb.message, bot, db, config, cb.from_user.id)
+
+
+# ---- start message -----------------------------------------------------------------
+
+@router.callback_query(AdminAct.filter(F.action == "start_msg"))
+async def start_msg_begin(cb: CallbackQuery, state: FSMContext, db: Database) -> None:
+    await state.set_state(EditStart.text)
+    preview = await start_text(db, cb.from_user.first_name)
+    custom = await db.get_setting(START_MESSAGE_KEY)
+    await cb.message.answer(
+        f"✏️ <b>Start message</b> ({'custom' if custom else 'default'}). Users currently see:\n\n{preview}\n\n"
+        "Send the new message. Formatting (bold, italic, links) is kept, and <code>{name}</code> is replaced "
+        "with the user's first name. The album buttons appear under it.\n/reset restores the default, /cancel keeps it.")
+    await cb.answer()
+
+
+@router.message(EditStart.text, Command("reset"))
+async def start_msg_reset(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+    await db.set_setting(START_MESSAGE_KEY, None)
+    await state.clear()
+    await message.answer("✅ Start message reset to the default.", reply_markup=menu_kb(config))
+
+
+@router.message(EditStart.text, F.text, ~F.text.startswith("/"))
+async def start_msg_save(message: Message, state: FSMContext, db: Database, config: Config) -> None:
+    await db.set_setting(START_MESSAGE_KEY, message.html_text[:3500])
+    await state.clear()
+    preview = await start_text(db, message.from_user.first_name)
+    await message.answer(f"✅ Saved. Preview:\n\n{preview}", reply_markup=menu_kb(config))
+
+
+@router.message(EditStart.text)
+async def start_msg_wrong(message: Message) -> None:
+    await message.answer("Please send the message as text, /reset or /cancel.")
 
 
 # ---- pickers ------------------------------------------------------------------

@@ -68,15 +68,26 @@ async def _show(cb: CallbackQuery, text: str, markup: InlineKeyboardMarkup) -> N
             await cb.message.answer(text, reply_markup=markup)
 
 
+START_MESSAGE_KEY = "start_message"
+DEFAULT_START_MESSAGE = ("👋 Hi {name}! Browse the albums below and tap a song to get it.\n"
+                         "You can also type a song or album name to search.")
+
+
+async def start_text(db: Database, first_name: str | None) -> str:
+    """The admin-configurable /start greeting (HTML). ``{name}`` is replaced with the user's first name."""
+    template = await db.get_setting(START_MESSAGE_KEY) or DEFAULT_START_MESSAGE
+    return template.replace("{name}", html.escape(first_name or "there"))
+
+
 @router.message(CommandStart())
 async def start(message: Message, db: Database, config: Config) -> None:
-    name = html.escape(message.from_user.first_name or "there")
-    await message.answer(
-        f"👋 Hi {name}! Browse the albums below and tap a song to get it.\n"
-        f"You can also type a song or album name to search."
-        + ("\n\n📱 Prefer a full-screen view? Tap <b>Open app</b>." if config.webapp_url else ""))
+    greeting = await start_text(db, message.from_user.first_name)
     text, markup = await render_home(db, config, message.from_user.id)
-    await message.answer(text, reply_markup=markup)
+    try:
+        await message.answer(f"{greeting}\n\n{text}", reply_markup=markup)
+    except TelegramBadRequest:  # e.g. invalid HTML in a custom message: fall back to the default
+        default = DEFAULT_START_MESSAGE.replace("{name}", html.escape(message.from_user.first_name or "there"))
+        await message.answer(f"{default}\n\n{text}", reply_markup=markup)
 
 
 @router.message(Command("help"))
@@ -85,7 +96,8 @@ async def help_cmd(message: Message, config: Config) -> None:
              "Or just type a name to search."]
     if config.is_admin(message.from_user.id):
         lines += ["", "<b>Admin</b>", "/admin – admin panel (stats, add artists/albums/songs)",
-                  "/stats – quick statistics", "/cancel – cancel the current admin action"]
+                  "/stats – quick statistics", "/backup – send me a database backup now",
+                  "/cancel – cancel the current admin action"]
     await message.answer("\n".join(lines))
 
 

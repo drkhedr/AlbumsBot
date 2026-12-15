@@ -258,14 +258,14 @@
   }
 
   async function renderAdmin() {
-    const sections = { stats: "📊 Stats", artist: "➕ Artist", album: "➕ Album", songs: "➕ Songs", manage: "🗂 Manage" };
+    const sections = { stats: "📊 Stats", artist: "➕ Artist", album: "➕ Album", songs: "➕ Songs", manage: "🗂 Manage", settings: "⚙️ Settings" };
     view.innerHTML = `<div class="segmented">${Object.entries(sections).map(([k, v]) =>
       `<button data-sec="${k}" class="${adminState.section === k ? "active" : ""}">${v}</button>`).join("")}</div><div id="admin-body"></div>`;
     view.querySelectorAll("[data-sec]").forEach((b) => (b.onclick = () => { adminState.section = b.dataset.sec; renderAdmin(); }));
     const body = $("#admin-body");
     body.innerHTML = `<div class="empty">Loading…</div>`;
     try {
-      await { stats: adminStats, artist: adminArtist, album: adminAlbum, songs: adminSongs, manage: adminManage }[adminState.section](body);
+      await { stats: adminStats, artist: adminArtist, album: adminAlbum, songs: adminSongs, manage: adminManage, settings: adminSettings }[adminState.section](body);
     } catch (e) { body.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
   }
 
@@ -394,6 +394,36 @@
     body.querySelectorAll(".item").forEach((row) => (row.onclick = () => {
       state.tab = "library"; syncTabs(); state.stack = [{ name: "home", params: {} }]; go("album", { id: +row.dataset.id });
     }));
+  }
+
+  async function adminSettings(body) {
+    const st = await api("/api/admin/settings");
+    const last = st.last_backup_at ? new Date(st.last_backup_at * 1000).toLocaleString() : "never";
+    const every = st.backup_interval_hours > 0 ? `every ${st.backup_interval_hours} h` : "turned off";
+    body.innerHTML = `<form class="form" id="f">
+      <label>Start message (shown on /start, above the album buttons)
+        <textarea name="start_message" rows="6" maxlength="3500">${esc(st.start_message)}</textarea></label>
+      <p class="hint" style="margin:0;font-size:13px;color:var(--hint)">Use {name} for the user's first name.
+        Telegram HTML works: &lt;b&gt;bold&lt;/b&gt;, &lt;i&gt;italic&lt;/i&gt;, &lt;a href="…"&gt;link&lt;/a&gt;.
+        A preview is sent to your chat when you save.</p>
+      <div class="row"><button class="btn">Save</button><button type="button" class="btn ghost" id="reset">Reset to default</button></div>
+    </form>
+    <h2>Backups</h2>
+    <div class="form"><div>The database is sent to all admins silently (no sound) ${esc(every)}.<br>
+      <span style="color:var(--hint)">Last backup: ${esc(last)}</span></div>
+      <button class="btn ghost" id="backup">🗄 Send me a backup now</button></div>`;
+    const save = async (text) => {
+      try { const r = await api("/api/admin/settings", { method: "PUT", body: { start_message: text } });
+        notify("success"); toast(r.reset ? "Reset to default" : "Saved, preview sent to your chat"); renderAdmin();
+      } catch (err) { notify("error"); toast(err.message); }
+    };
+    $("#f").onsubmit = (e) => { e.preventDefault(); save(new FormData(e.target).get("start_message")); };
+    $("#reset").onclick = () => save("");
+    $("#backup").onclick = async (e) => {
+      e.target.disabled = true;
+      try { await api("/api/admin/backup", { method: "POST" }); toast("Backup sent to your chat"); renderAdmin(); }
+      catch (err) { toast(err.message); e.target.disabled = false; }
+    };
   }
 
   // ---- Tabs, search, boot ----------------------------------------------------------
