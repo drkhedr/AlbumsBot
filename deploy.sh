@@ -24,6 +24,9 @@
 #                paths to a Cloudflare Origin Certificate and key, for SSL/TLS mode "Full (strict)".
 #                Without them a self-signed origin certificate is used: Cloudflare's "Automatic",
 #                "Flexible" and "Full" modes all work.
+#   PROXY        auto (default) | nginx | external. "auto" uses nginx, unless another program
+#                (for example a Docker reverse proxy such as Nginx Proxy Manager or Traefik) already
+#                owns ports 80/443: then the bot is set up behind that proxy and you add one proxy host.
 #   CF_ONLY      yes (default) | no. Behind Cloudflare, refuse connections that don't come from
 #                Cloudflare's IP ranges, so the server can't be reached directly around it.
 #
@@ -39,6 +42,7 @@ CLOUDFLARE="${CLOUDFLARE:-auto}"
 CF_ORIGIN_CERT="${CF_ORIGIN_CERT:-}"
 CF_ORIGIN_KEY="${CF_ORIGIN_KEY:-}"
 CF_ONLY="${CF_ONLY:-yes}"
+PROXY="${PROXY:-auto}"
 SERVICE=albumsbot
 APP_USER=albumsbot
 
@@ -124,6 +128,70 @@ PY
   else
     warn "Caddy still serves other sites in $cf; it must not use ports 80/443 or nginx can't start."
     systemctl reload caddy 2>/dev/null || true
+  fi
+}
+
+# Another reverse proxy already owns ports 80/443 (often a Docker container): run the bot behind it.
+setup_external_proxy() {
+  local owners bind_ip
+  owners="$(port_80_443_owners)"
+  warn "Ports 80/443 already belong to: $(printf '%s' "$owners" | awk '{print $1}' | sort -u | tr '\n' ' ')"
+  say "Setting the bot up behind that existing proxy instead of installing nginx"
+  bind_ip=127.0.0.1
+  if printf '%s' "$owners" | grep -q '^docker'; then
+    # A proxy inside Docker can't reach the host's 127.0.0.1; listen on the Docker bridge address instead.
+    bind_ip="$(ip -4 -o addr show docker0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)"
+    bind_ip="${bind_ip:-172.17.0.1}"
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
+      ufw allow from 172.16.0.0/12 to any port "$PORT" proto tcp comment albumsbot >/dev/null
+      say "Firewall (ufw): allowed Docker containers to reach port $PORT"
+    fi
+  fi
+  if grep -q '^HOST=' "$ENV_FILE"; then sed -i "s/^HOST=.*/HOST=$bind_ip/" "$ENV_FILE"; else echo "HOST=$bind_ip" >> "$ENV_FILE"; fi
+  UPSTREAM_IP="$bind_ip"
+  UPSTREAM="http://$bind_ip:$PORT"
+  # Undo a half-finished nginx setup from an earlier run: it can't get the ports anyway.
+  if [ -f /etc/nginx/conf.d/albumsbot.conf ]; then
+    rm -f /etc/nginx/conf.d/albumsbot.conf
+    systemctl is-active -q nginx || systemctl disable -q nginx 2>/dev/null || true
+  fi
+}
+
+# Programs other than nginx listening on port 80 or 443 (one "name pid" per line).
+port_80_443_owners() {
+  ss -ltnpH '( sport = :80 or sport = :443 )' 2>/dev/null \
+    | grep -o 'users:(("[^"]*",pid=[0-9]*' | sed 's/users:(("\([^"]*\)",pid=\([0-9]*\)/\1 \2/' \
+    | grep -v '^nginx ' | sort -u || true
+}
+
+# (Re)start nginx; on failure explain why and stop the installer.
+start_nginx() {
+  local owners err i
+  for i in 1 2 3 4 5; do  # give a just-stopped server (e.g. Caddy) a moment to let go of the ports
+    owners="$(port_80_443_owners)"
+    [ -z "$owners" ] && break
+    sleep 1
+  done
+  if [ -n "$owners" ]; then
+    warn "Ports 80/443 are used by another program, so nginx can't start:"
+    printf '     %s\n' "$owners"
+    die "Stop or reconfigure that program (e.g. sudo systemctl disable --now apache2), then re-run this command."
+  fi
+  systemctl enable -q nginx
+  if ! systemctl is-active -q nginx || ! systemctl reload nginx 2>/dev/null; then
+    systemctl restart nginx 2>/dev/null || true
+  fi
+  sleep 1
+  if ! systemctl is-active -q nginx; then
+    warn "nginx failed to start. Its error:"
+    err="$(journalctl -u nginx -n 30 --no-pager -o cat 2>/dev/null | grep -E 'emerg|alert|crit|error' | tail -n 5)"
+    printf '     %s\n' "${err:-(no log lines; see: sudo journalctl -xeu nginx)}"
+    nginx -t 2>&1 | sed 's/^/     /' || true
+    if printf '%s' "$err" | grep -q 'Address family not supported'; then
+      warn "IPv6 is disabled on this server but an nginx site listens on [::]. Remove the 'listen [::]:...' lines"
+      warn "from /etc/nginx/sites-enabled/* (for example the stock 'default' site), then re-run this command."
+    fi
+    die "nginx is not running."
   fi
 }
 
@@ -302,7 +370,20 @@ fi
 mkdir -p "$INSTALL_DIR/data"
 chown -R "$APP_USER:$APP_USER" "$INSTALL_DIR"
 
+PROXY_MODE=none
 if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
+  PROXY_MODE="$PROXY"
+  if [ "$PROXY_MODE" = auto ]; then
+    PROXY_MODE=nginx
+    [ -n "$(port_80_443_owners)" ] && PROXY_MODE=external
+  fi
+fi
+
+if [ "$PROXY_MODE" = external ]; then
+  setup_external_proxy
+fi
+
+if [ "$PROXY_MODE" = nginx ]; then
   say "Installing nginx"
   apt-get install -y -qq nginx openssl >/dev/null
 
@@ -340,7 +421,7 @@ if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
     say "Getting a Let's Encrypt certificate for $DOMAIN"
     apt-get install -y -qq certbot >/dev/null
     write_nginx_site acme-only
-    nginx -t -q && { systemctl enable -q nginx; systemctl reload nginx 2>/dev/null || systemctl restart nginx; }
+    if nginx -t -q 2>/dev/null; then start_nginx; fi
     if certbot certonly --webroot -w "$ACME_ROOT" -d "$DOMAIN" --non-interactive --agree-tos \
          --register-unsafely-without-email --keep-until-expiring \
          --deploy-hook "systemctl reload nginx" >/dev/null 2>&1; then
@@ -380,13 +461,7 @@ if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
   fi
 
   nginx -t -q 2>/dev/null || { nginx -t || true; die "The nginx configuration is invalid (see above)."; }
-  systemctl enable -q nginx
-  systemctl reload nginx 2>/dev/null || systemctl restart nginx
-  if ! systemctl is-active -q nginx; then
-    warn "nginx is not running. What is using ports 80/443:"
-    ss -ltnp '( sport = :80 or sport = :443 )' 2>/dev/null || true
-    die "Free ports 80 and 443 for nginx, then re-run this command."
-  fi
+  start_nginx
 fi
 
 say "Setting up the $SERVICE service"
@@ -426,8 +501,22 @@ echo "  Config:   $ENV_FILE (then: systemctl restart $SERVICE)"
 echo "  Update:   re-run the same install command"
 if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
   echo "  Web app:  https://$DOMAIN/app/  (make sure DNS for $DOMAIN points here and ports 80/443 are open)"
-  echo "  nginx:    $SITE_CONF"
-  if [ "$CLOUDFLARE" = yes ]; then
+  if [ "$PROXY_MODE" = external ]; then
+    echo
+    echo "  ┌ Add this to the proxy that owns ports 80/443 ────────────────────────────"
+    echo "  │ Domain:      $DOMAIN"
+    echo "  │ Forward to:  $UPSTREAM   (scheme http)"
+    echo "  │ Websockets: not needed. Max upload size: 55 MB if the proxy asks."
+    echo "  │ Nginx Proxy Manager: Hosts → Proxy Hosts → Add. Scheme http, Forward Hostname/IP"
+    echo "  │   ${UPSTREAM_IP}, Forward Port ${PORT}. SSL tab: request a certificate (optional)."
+    echo "  │ Traefik/Caddy: route Host($DOMAIN) to $UPSTREAM."
+    echo "  │ Behind Cloudflare with \"Automatic\"/\"Flexible\" SSL: turn OFF \"Force SSL\" / HTTP→HTTPS"
+    echo "  │ redirects for this host in the proxy, or they loop (\"too many redirects\")."
+    echo "  └──────────────────────────────────────────────────────────────────────────"
+  else
+    echo "  nginx:    $SITE_CONF"
+  fi
+  if [ "$PROXY_MODE" = nginx ] && [ "$CLOUDFLARE" = yes ]; then
     if [ "$CERT_KIND" = origin ]; then
       echo "  Cloudflare: Origin Certificate installed; every SSL/TLS mode works, including \"Full (strict)\"."
     else
