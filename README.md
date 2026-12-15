@@ -15,6 +15,8 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Get one song | ✅ tap the song | ✅ ⬇️ button |
 | Get a whole album | ✅ "Get all N songs" | ✅ "Get all" / main button |
 | Pick several songs or albums at once | | ✅ checkboxes |
+| Protected songs (no forwarding or saving) | ✅ | ✅ |
+| Share links that open the bot on a song or album | ✅ 🔗 buttons | ✅ 🔗 buttons |
 | Search | ✅ type any text or `/search` | ✅ search bar |
 | Admin: statistics | ✅ `/stats` | ✅ dashboard with 14-day chart |
 | Admin: add artist / album / songs | ✅ guided steps, send or forward audio files | ✅ forms, multi-file upload |
@@ -25,6 +27,7 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 Notes:
 - Add as many artists as you like. While there is only one, the bot skips the artist list and shows that artist's albums straight away; once you add a second, users choose the artist first.
 - Songs are stored on Telegram's servers (the bot keeps each file's `file_id`), so delivery is instant and the server needs no media storage. A full album is sent as groups of up to 10 audio files.
+- **Protected content:** songs are sent with Telegram's content protection, so they can't be forwarded or saved (`PROTECT_CONTENT=0` turns this off). To share, users tap **🔗 Share**, which shares a link instead: `https://t.me/<your_bot>?start=song_12` sends that song when opened, `?start=album_3` opens the album and `?start=artist_1` opens the artist. Protection stops forwarding and saving inside Telegram; it can't stop someone recording their screen or sound.
 - Everything lives in one SQLite file. A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
 - Statistics: total, new and active users, songs delivered (via chat vs. app), full-album requests, top songs, top albums, recent users, and downloads per day.
 
@@ -124,6 +127,7 @@ python -m albumsbot.main
 | `BACKUP_INTERVAL_HOURS` | no | How often the database is sent to admins silently (default `24`, `0` turns it off) |
 | `STORAGE_CHAT_ID` | no | Private channel where the bot is admin; files uploaded from the web admin panel are stored there. Default: the uploading admin's own chat with the bot |
 | `WEBHOOK_BASE_URL`, `WEBHOOK_SECRET` | no | Use a webhook (`{WEBHOOK_BASE_URL}/telegram/webhook`) instead of long polling |
+| `PROTECT_CONTENT` | no | `1` (default) sends songs protected: no forwarding or saving. `0` turns it off |
 | `INIT_DATA_MAX_AGE` | no | Seconds a Mini App session stays valid (default `3600`) |
 | `API_RATE_PER_MINUTE`, `SEND_RATE_PER_MINUTE` | no | Per-user limits (defaults `120` and `10`) |
 | `DEV_MODE`, `DEV_USER_ID` | no | Local testing only: open the Mini App in a normal browser as this user. **Never enable in production.** |
@@ -135,7 +139,7 @@ Telegram only opens Mini Apps over HTTPS. The bot's built-in web server serves t
 - The one-line installer does this for you with Caddy.
 - Otherwise use any reverse proxy to `http://127.0.0.1:8080`, or a tunnel such as `cloudflared tunnel --url http://localhost:8080` while testing.
 
-When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app and adds **📱 Open app** buttons next to the inline keyboards. Optionally, also register the app with @BotFather (`/newapp`) to get a `t.me/yourbot/app` link; the app understands `startapp=album_ID` and `startapp=artist_ID` deep links.
+When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app and adds **📱 Open app** buttons next to the inline keyboards. Optionally, also register the app with @BotFather (`/newapp`) to get a `t.me/yourbot/app` link; the app understands `startapp=song_ID`, `startapp=album_ID` and `startapp=artist_ID` deep links (a song link opens its album with the song highlighted).
 
 ## Security
 

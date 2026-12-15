@@ -9,7 +9,7 @@
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   const state = {
-    me: null, isAdmin: false, tab: "library",
+    me: null, isAdmin: false, botUsername: null, focusSong: null, tab: "library",
     stack: [],             // navigation history of {name, params}
     selSongs: new Set(),   // selected song ids (album view)
     selAlbums: new Set(),  // selected album ids (artist view)
@@ -97,6 +97,16 @@
   function updateBackButton() {
     const show = state.stack.length > 1 && state.tab === "library";
     if (tg?.BackButton) show ? tg.BackButton.show() : tg.BackButton.hide();
+  }
+
+  // Songs are sent protected (no forwarding), so sharing means sharing a link that opens the bot on the item.
+  function share(kind, id, text) {
+    const link = `https://t.me/${state.botUsername}?start=${kind}_${id}`;
+    const url = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
+    haptic();
+    if (tg?.openTelegramLink && tg.initData) tg.openTelegramLink(url);
+    else if (navigator.share) navigator.share({ url: link, text }).catch(() => {});
+    else { navigator.clipboard?.writeText(link); toast("Link copied"); }
   }
 
   async function sendSongs(payload, label) {
@@ -188,17 +198,19 @@
     view.innerHTML = `
       <div class="album-head">${cover("album", al)}<div>
         <h1>${esc(al.title)}</h1><p class="sub">${esc(al.artist_name)}${al.year ? " · " + al.year : ""}<br>${plural(al.songs.length, "song")}</p>
-        ${al.songs.length ? `<button class="btn" id="get-all">⬇️ Get all songs</button>` : ""}
+        <div class="row">${al.songs.length ? `<button class="btn" id="get-all">⬇️ Get all songs</button>` : ""}
+        ${state.botUsername ? `<button class="btn ghost" id="share-album" aria-label="Share album">🔗 Share</button>` : ""}</div>
       </div></div>
       ${al.songs.length ? `<div class="row" style="justify-content:space-between;margin:0 4px 6px">
           <h2 style="margin:8px 2px">Songs</h2>
           <button class="crumbs" id="toggle-all">${sel.size === al.songs.length ? "Clear selection" : "Select all"}</button></div>
         <div class="list">${al.songs.map((s) => `
-          <div class="item" data-id="${s.id}">
+          <div class="item${state.focusSong === s.id ? " focus" : ""}" data-id="${s.id}">
             <div class="box ${sel.has(s.id) ? "on" : ""}">${sel.has(s.id) ? "✓" : ""}</div>
             <div class="no">${s.track_no}</div>
             <div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${fmtDur(s.duration)}</div></div>
             ${admin ? `<button class="icon" data-edit="${s.id}" aria-label="Edit">✏️</button>` : ""}
+            ${state.botUsername ? `<button class="icon" data-share="${s.id}" aria-label="Share song">🔗</button>` : ""}
             <button class="icon" data-get="${s.id}" aria-label="Get song">⬇️</button>
           </div>`).join("")}</div>`
         : `<div class="empty">No songs in this album yet.</div>`}
@@ -208,6 +220,11 @@
           <button class="btn danger" id="adm-del">Delete album</button></div>` : ""}`;
 
     $("#get-all")?.addEventListener("click", () => sendSongs({ album_ids: [al.id] }, al.title));
+    $("#share-album")?.addEventListener("click", () => share("album", al.id, `💿 ${al.title} – ${al.artist_name}`));
+    if (state.focusSong) {
+      view.querySelector(".item.focus")?.scrollIntoView({ block: "center" });
+      state.focusSong = null;
+    }
     $("#toggle-all")?.addEventListener("click", () => {
       if (sel.size === al.songs.length) sel.clear(); else al.songs.forEach((s) => sel.add(s.id));
       rerender();
@@ -215,6 +232,10 @@
     view.querySelectorAll(".item").forEach((row) => (row.onclick = async (e) => {
       const sid = +row.dataset.id;
       if (e.target.closest("[data-get]")) { haptic("medium"); return sendSongs({ song_ids: [sid] }); }
+      if (e.target.closest("[data-share]")) {
+        const song = al.songs.find((x) => x.id === sid);
+        return share("song", sid, `🎵 ${song.title} – ${al.artist_name}`);
+      }
       if (e.target.closest("[data-edit]")) return editSong(al.songs.find((s) => s.id === sid));
       haptic(); sel.has(sid) ? sel.delete(sid) : sel.add(sid); rerender();
     }));
@@ -460,7 +481,7 @@
     tg?.BackButton?.onClick(back);
     try {
       const me = await api("/api/me");
-      state.me = me.user; state.isAdmin = me.is_admin;
+      state.me = me.user; state.isAdmin = me.is_admin; state.botUsername = me.bot_username;
     } catch (e) {
       if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`;
       return;
@@ -472,7 +493,14 @@
     const [spKind, spId] = sp.split("_");
     state.stack = [{ name: "home", params: {} }];
     if (qs.get("admin") && state.isAdmin) { state.tab = "admin"; }
-    if (qs.get("album") || spKind === "album") state.stack.push({ name: "album", params: { id: +(qs.get("album") || spId) } });
+    const songId = +(qs.get("song") || (spKind === "song" ? spId : 0));
+    if (songId) {
+      try {
+        const song = await api(`/api/songs/${songId}`);
+        state.focusSong = song.id;
+        state.stack.push({ name: "album", params: { id: song.album_id } });
+      } catch (e) { if (e.session) return; toast("This song is no longer available"); }
+    } else if (qs.get("album") || spKind === "album") state.stack.push({ name: "album", params: { id: +(qs.get("album") || spId) } });
     else if (qs.get("artist") || spKind === "artist") state.stack.push({ name: "artist", params: { id: +(qs.get("artist") || spId) } });
     syncTabs();
     render();

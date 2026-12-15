@@ -6,6 +6,8 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from .links import share_url
+
 PAGE_SIZE = 8
 
 
@@ -102,6 +104,8 @@ def songs_kb(album: dict, songs: list[dict], page: int, *, webapp_url: str | Non
                                    callback_data=AdminAct(action="pick", kind="songs_album", id=album["id"]).pack()),
               InlineKeyboardButton(text="🗑 Delete album",
                                    callback_data=AdminAct(action="del", kind="album", id=album["id"]).pack()))
+    if url := share_url("album", album["id"], f"💿 {album['title']}"):
+        b.row(InlineKeyboardButton(text="🔗 Share album", url=url))
     nav = [InlineKeyboardButton(text="⬅️ Albums", callback_data=Nav(level="artist", id=album["artist_id"]).pack())]
     if btn := webapp_button(webapp_url, f"?album={album['id']}"):
         nav.append(btn)
