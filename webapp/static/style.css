@@ -91,3 +91,5 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: grid; align-items: end; z-index: 15; }
 .sheet { background: var(--bg); border-radius: 18px 18px 0 0; padding: 16px; display: grid; gap: 10px; }
 .sheet h3 { margin: 0; }
+.item.focus { background: color-mix(in srgb, var(--accent) 14%, var(--section)); }
+.album-head .btn.ghost { background: var(--section); }
