@@ -93,3 +93,9 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .sheet h3 { margin: 0; }
 .item.focus { background: color-mix(in srgb, var(--accent) 14%, var(--section)); }
 .album-head .btn.ghost { background: var(--section); }
+.landing { max-width: 420px; margin: 12vh auto 0; text-align: center; display: grid; gap: 12px; padding: 0 8px; }
+.landing-icon { font-size: 56px; }
+.landing h1 { margin: 0; }
+.landing .sub { margin: 0; }
+.landing .small { font-size: 13px; }
+a.btn { text-decoration: none; display: block; }

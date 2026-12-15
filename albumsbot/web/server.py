@@ -97,7 +97,7 @@ async def _add_security_headers(request: web.Request, response: web.StreamRespon
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
     path = request.path
-    if not path.startswith("/api/") or path.startswith("/api/cover/"):
+    if not path.startswith("/api/") or path.startswith(("/api/cover/", "/api/public/")):
         return await handler(request)
     config: Config = request.app[CONFIG]
     is_admin_path = path.startswith("/api/admin/")
@@ -170,6 +170,12 @@ def _public(request: web.Request, row: dict, kind: str) -> dict:
 @routes.get("/api/me")
 async def me(request: web.Request) -> web.Response:
     return web.json_response({"user": request[USER], "is_admin": request[IS_ADMIN], "bot_username": links.BOT_USERNAME})
+
+
+@routes.get("/api/public/bot")
+async def public_bot(request: web.Request) -> web.Response:
+    """No login needed: lets the page link to the bot when it's opened outside Telegram."""
+    return web.json_response({"bot_username": links.BOT_USERNAME})
 
 
 @routes.get("/api/songs/{id}")
