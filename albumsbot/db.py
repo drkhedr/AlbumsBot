@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS downloads (
 );
 CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at);
 CREATE INDEX IF NOT EXISTS idx_downloads_song ON downloads(song_id);
+
+-- Admin-editable settings (e.g. the /start message) and internal state (e.g. last backup time).
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -103,6 +109,24 @@ class Database:
         cur = await self.conn.execute(sql, tuple(params))
         await self.conn.commit()
         return cur.lastrowid
+
+    # ---- settings -------------------------------------------------------------
+    async def get_setting(self, key: str, default: str | None = None) -> str | None:
+        row = await self._one("SELECT value FROM settings WHERE key = ?", (key,))
+        return row["value"] if row else default
+
+    async def set_setting(self, key: str, value: str | None) -> None:
+        if value is None:
+            await self._write("DELETE FROM settings WHERE key = ?", (key,))
+        else:
+            await self._write("INSERT INTO settings (key, value) VALUES (?, ?) "
+                              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+
+    async def backup_to(self, path: str) -> None:
+        """Write a consistent copy of the whole database to ``path`` (works while the bot is running)."""
+        if os.path.exists(path):
+            os.remove(path)
+        await self.conn.execute("VACUUM INTO ?", (path,))
 
     # ---- users ---------------------------------------------------------------
     async def touch_user(self, user_id: int, username: str | None, first_name: str | None,

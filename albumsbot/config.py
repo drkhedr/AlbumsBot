@@ -44,6 +44,8 @@ class Config:
     # Lets you open the Mini App in a normal browser as this user id. Never enable in production.
     dev_user_id: int | None = None
     init_data_max_age: int = 24 * 3600
+    # Send the SQLite database to every admin (silently) this often. 0 disables automatic backups.
+    backup_interval_hours: float = 24
 
     def is_admin(self, user_id: int | None) -> bool:
         return user_id is not None and user_id in self.admin_ids
@@ -69,5 +71,6 @@ def load_config() -> Config:
         storage_chat_id=int(storage) if storage else None,
         webhook_base_url=(os.getenv("WEBHOOK_BASE_URL", "").strip().rstrip("/") or None),
         webhook_secret=os.getenv("WEBHOOK_SECRET", "").strip() or None,
+        backup_interval_hours=float(os.getenv("BACKUP_INTERVAL_HOURS", "24") or 0),
         dev_user_id=int(dev_user) if dev_user and _bool(os.getenv("DEV_MODE")) else None,
     )

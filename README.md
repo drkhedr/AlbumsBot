@@ -19,10 +19,13 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Admin: statistics | ✅ `/stats` | ✅ dashboard with 14-day chart |
 | Admin: add artist / album / songs | ✅ guided steps, send or forward audio files | ✅ forms, multi-file upload |
 | Admin: edit / delete | ✅ 🗑 buttons while browsing | ✅ edit and delete |
+| Admin: edit the /start message | ✅ ✏️ Start message | ✅ ⚙️ Settings |
+| Admin: database backup | ✅ automatic + `/backup` | ✅ "Send me a backup now" |
 
 Notes:
-- With a single artist, the bot skips the artist list and opens the albums directly.
+- Add as many artists as you like. While there is only one, the bot skips the artist list and shows that artist's albums straight away; once you add a second, users choose the artist first.
 - Songs are stored on Telegram's servers (the bot keeps each file's `file_id`), so delivery is instant and the server needs no media storage. A full album is sent as groups of up to 10 audio files.
+- Everything lives in one SQLite file. A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
 - Statistics: total, new and active users, songs delivered (via chat vs. app), full-album requests, top songs, top albums, recent users, and downloads per day.
 
 ## Stack
@@ -97,6 +100,7 @@ python -m albumsbot.main
 | `WEBAPP_URL` | for the Mini App | Public **HTTPS** URL of the app, ending in `/app/` |
 | `HOST`, `PORT` | no | Web server address (default `0.0.0.0:8080`) |
 | `DATABASE_PATH` | no | SQLite file (default `data/albums.db`) |
+| `BACKUP_INTERVAL_HOURS` | no | How often the database is sent to admins silently (default `24`, `0` turns it off) |
 | `STORAGE_CHAT_ID` | no | Private channel where the bot is admin; files uploaded from the web admin panel are stored there. Default: the uploading admin's own chat with the bot |
 | `WEBHOOK_BASE_URL`, `WEBHOOK_SECRET` | no | Use a webhook (`{WEBHOOK_BASE_URL}/telegram/webhook`) instead of long polling |
 | `DEV_MODE`, `DEV_USER_ID` | no | Local testing only: open the Mini App in a normal browser as this user. **Never enable in production.** |
@@ -121,9 +125,24 @@ Security: every API request carries Telegram's signed `initData`, which the serv
 2. **➕ Album**: pick the artist, send the title, year and cover (or `/skip`).
 3. **➕ Songs**: pick the album, then send or forward audio files (many at once is fine). They're numbered in arrival order; the title comes from the caption, the audio's title tag, or the file name. Send `/done` when finished.
 4. **📊 Statistics** or `/stats`.
-5. While browsing as an admin you'll see 🗑 buttons to delete songs, albums and artists, and **➕ Add songs** on each album.
+5. **✏️ Start message**: send the new greeting. Bold, italic and links are kept, and `{name}` becomes the user's first name. `/reset` restores the default.
+6. **🗄 Backup now** or `/backup`: get the database file right away.
+7. While browsing as an admin you'll see 🗑 buttons to delete songs, albums and artists, and **➕ Add songs** on each album.
 
 The Mini App's **Admin** tab has the same features plus editing titles, years, track numbers and covers, and multi-file upload (up to 50 MB per file, Telegram's limit for bots).
+
+## Backups and restore
+
+Admins receive `albums-backup-<date>.db.gz` silently in their chat with the bot (an admin must have pressed Start once). To restore one:
+
+```bash
+sudo systemctl stop albumsbot
+gunzip -c albums-backup-2026-01-01_00-00.db.gz | sudo tee /opt/albumsbot/data/albums.db >/dev/null
+sudo chown albumsbot:albumsbot /opt/albumsbot/data/albums.db
+sudo systemctl start albumsbot
+```
+
+(With Docker, replace `./data/albums.db` and restart the container.) Songs and covers are stored on Telegram by `file_id`, so the database file is all you need.
 
 ## Development
 

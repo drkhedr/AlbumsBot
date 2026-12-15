@@ -14,6 +14,7 @@ from aiogram.types import BotCommand, BotCommandScopeChat, MenuButtonWebApp, Tel
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 from aiohttp import web
 
+from .backup import backup_loop
 from .config import Config, load_config
 from .db import Database
 from .handlers import admin, user
@@ -50,6 +51,7 @@ async def setup_bot_ui(bot: Bot, config: Config) -> None:
     await bot.set_my_commands(commands)
     admin_commands = commands + [BotCommand(command="admin", description="Admin panel"),
                                  BotCommand(command="stats", description="Statistics"),
+                                 BotCommand(command="backup", description="Send me a database backup now"),
                                  BotCommand(command="cancel", description="Cancel admin action")]
     for admin_id in config.admin_ids:
         try:
@@ -78,6 +80,7 @@ async def run() -> None:
     await web.TCPSite(runner, config.host, config.port).start()
     log.info("Web server listening on %s:%s (Mini App at /app/)", config.host, config.port)
 
+    backups = asyncio.create_task(backup_loop(bot, db, config))
     try:
         await setup_bot_ui(bot, config)
         if config.webhook_base_url:
@@ -91,6 +94,7 @@ async def run() -> None:
             log.info("Starting long polling")
             await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        backups.cancel()
         await runner.cleanup()
         await db.close()
         await bot.session.close()
