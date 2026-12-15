@@ -78,3 +78,9 @@ async def test_webapp_share_info(client, session, catalog):  # noqa: F811
     assert (await client.get("/api/songs/9999", headers=h)).status == 404
     await client.post("/api/send", headers=h, json={"song_ids": [catalog["songs"][1]]})
     assert session.of(SendAudio)[-1].protect_content is True
+
+
+async def test_public_bot_info_needs_no_login(client):  # noqa: F811
+    r = await client.get("/api/public/bot")
+    assert r.status == 200 and (await r.json()) == {"bot_username": "AlbumsTestBot"}
+    assert (await client.get("/api/me")).status == 401

@@ -6,6 +6,7 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from .i18n import t
 from .links import share_url
 
 PAGE_SIZE = 8
@@ -48,7 +49,7 @@ def _paginate(builder: InlineKeyboardBuilder, total: int, page: int, make_cb) ->
 def webapp_button(webapp_url: str | None, path: str = "") -> InlineKeyboardButton | None:
     if not webapp_url:
         return None
-    return InlineKeyboardButton(text="📱 Open app", web_app=WebAppInfo(url=webapp_url + path))
+    return InlineKeyboardButton(text=t("btn_open_app"), web_app=WebAppInfo(url=webapp_url + path))
 
 
 def artists_kb(artists: list[dict], page: int, webapp_url: str | None, is_admin: bool) -> InlineKeyboardMarkup:
@@ -60,7 +61,7 @@ def artists_kb(artists: list[dict], page: int, webapp_url: str | None, is_admin:
     if btn := webapp_button(webapp_url):
         b.row(btn)
     if is_admin:
-        b.row(InlineKeyboardButton(text="🛠 Admin panel", callback_data=AdminAct(action="menu").pack()))
+        b.row(InlineKeyboardButton(text=t("btn_admin_panel"), callback_data=AdminAct(action="menu").pack()))
     return b.as_markup()
 
 
@@ -73,17 +74,17 @@ def albums_kb(artist: dict, albums: list[dict], page: int, *, show_back: bool, w
                                    callback_data=Nav(level="album", id=al["id"]).pack()))
     _paginate(b, len(albums), page, lambda p: Nav(level="artist", id=artist["id"], page=p))
     if is_admin:
-        b.row(InlineKeyboardButton(text="🗑 Delete artist",
+        b.row(InlineKeyboardButton(text=t("btn_delete_artist"),
                                    callback_data=AdminAct(action="del", kind="artist", id=artist["id"]).pack()))
     nav = []
     if show_back:
-        nav.append(InlineKeyboardButton(text="⬅️ Artists", callback_data=Nav(level="home").pack()))
+        nav.append(InlineKeyboardButton(text=t("btn_back_artists"), callback_data=Nav(level="home").pack()))
     if btn := webapp_button(webapp_url, f"?artist={artist['id']}"):
         nav.append(btn)
     if nav:
         b.row(*nav)
     if is_admin and not show_back:
-        b.row(InlineKeyboardButton(text="🛠 Admin panel", callback_data=AdminAct(action="menu").pack()))
+        b.row(InlineKeyboardButton(text=t("btn_admin_panel"), callback_data=AdminAct(action="menu").pack()))
     return b.as_markup()
 
 
@@ -91,7 +92,7 @@ def songs_kb(album: dict, songs: list[dict], page: int, *, webapp_url: str | Non
              is_admin: bool) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     if songs:
-        b.row(InlineKeyboardButton(text=f"⬇️ Get all {len(songs)} songs",
+        b.row(InlineKeyboardButton(text=t("btn_get_all", n=len(songs)),
                                    callback_data=GetAlbum(id=album["id"]).pack()))
     for s in songs[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]:
         b.row(InlineKeyboardButton(text=f"{s['track_no']}. {s['title']}",
@@ -100,13 +101,13 @@ def songs_kb(album: dict, songs: list[dict], page: int, *, webapp_url: str | Non
             b.add(InlineKeyboardButton(text="🗑", callback_data=AdminAct(action="del", kind="song", id=s["id"]).pack()))
     _paginate(b, len(songs), page, lambda p: Nav(level="album", id=album["id"], page=p))
     if is_admin:
-        b.row(InlineKeyboardButton(text="➕ Add songs",
+        b.row(InlineKeyboardButton(text=t("btn_add_songs"),
                                    callback_data=AdminAct(action="pick", kind="songs_album", id=album["id"]).pack()),
-              InlineKeyboardButton(text="🗑 Delete album",
+              InlineKeyboardButton(text=t("btn_delete_album"),
                                    callback_data=AdminAct(action="del", kind="album", id=album["id"]).pack()))
     if url := share_url("album", album["id"], f"💿 {album['title']}"):
-        b.row(InlineKeyboardButton(text="🔗 Share album", url=url))
-    nav = [InlineKeyboardButton(text="⬅️ Albums", callback_data=Nav(level="artist", id=album["artist_id"]).pack())]
+        b.row(InlineKeyboardButton(text=t("btn_share_album"), url=url))
+    nav = [InlineKeyboardButton(text=t("btn_back_albums"), callback_data=Nav(level="artist", id=album["artist_id"]).pack())]
     if btn := webapp_button(webapp_url, f"?album={album['id']}"):
         nav.append(btn)
     b.row(*nav)

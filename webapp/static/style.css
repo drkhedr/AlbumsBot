@@ -21,6 +21,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .tabs { display: flex; gap: 6px; margin-bottom: 8px; background: var(--bg); padding: 4px; border-radius: 12px; }
 .tab { flex: 1; border: 0; background: none; padding: 7px; border-radius: 9px; color: var(--hint); font-weight: 600; }
 .tab.active { background: var(--accent); color: var(--accent-text); }
+.search { display: flex; gap: 8px; }
+.lang-btn { flex: none; border: 0; border-radius: 12px; padding: 0 14px; background: var(--bg); color: var(--link);
+  font-weight: 700; cursor: pointer; }
 .search input { width: 100%; border: 0; border-radius: 12px; padding: 10px 14px; background: var(--bg); outline: none; }
 
 main { padding: 6px 12px 96px; }
@@ -39,7 +42,7 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .card .meta { padding: 8px 10px 10px; }
 .card .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .hint { color: var(--hint); font-size: 13px; }
-.check { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff;
+.check { position: absolute; top: 8px; inset-inline-end: 8px; width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff;
   background: rgba(0,0,0,.25); display: grid; place-items: center; color: #fff; font-size: 14px; }
 .selected .check { background: var(--accent); border-color: var(--accent); }
 
@@ -50,7 +53,7 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .list { background: var(--section); border-radius: var(--radius); overflow: hidden; }
 .item { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border-bottom: 1px solid var(--bg2); }
 .item:last-child { border-bottom: 0; }
-.item .no { width: 24px; color: var(--hint); text-align: right; flex: none; }
+.item .no { width: 24px; color: var(--hint); text-align: end; flex: none; }
 .item .grow { flex: 1; min-width: 0; }
 .item .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .hint { color: var(--hint); font-size: 13px; }
@@ -93,3 +96,9 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .sheet h3 { margin: 0; }
 .item.focus { background: color-mix(in srgb, var(--accent) 14%, var(--section)); }
 .album-head .btn.ghost { background: var(--section); }
+.landing { max-width: 420px; margin: 12vh auto 0; text-align: center; display: grid; gap: 12px; padding: 0 8px; }
+.landing-icon { font-size: 56px; }
+.landing h1 { margin: 0; }
+.landing .sub { margin: 0; }
+.landing .small { font-size: 13px; }
+a.btn { text-decoration: none; display: block; }
