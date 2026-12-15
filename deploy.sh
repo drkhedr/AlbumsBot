@@ -15,7 +15,8 @@
 #   REPO_URL     git repository (default: https://github.com/drkhedr/AlbumsBot.git)
 #   BRANCH       git branch (default: main)
 #   INSTALL_DIR  install location (default: /opt/albumsbot)
-#   PORT         internal web server port (default: 8080)
+#   PORT         internal web server port (default: 8080, or the one already in .env). If it's
+#                taken by another program, the next free port is used (unless you set PORT).
 #   CLOUDFLARE   auto (default) | yes | no. "auto" detects a proxied (orange cloud) Cloudflare record
 #                and then serves HTTP and HTTPS without redirects, which avoids "too many redirects".
 #   CF_ORIGIN_CERT, CF_ORIGIN_KEY
@@ -31,6 +32,7 @@ set -euo pipefail
 REPO_URL="${REPO_URL:-https://github.com/drkhedr/AlbumsBot.git}"
 BRANCH="${BRANCH:-main}"
 INSTALL_DIR="${INSTALL_DIR:-/opt/albumsbot}"
+PORT_GIVEN="${PORT:-}"
 PORT="${PORT:-8080}"
 CLOUDFLARE="${CLOUDFLARE:-auto}"
 CF_ORIGIN_CERT="${CF_ORIGIN_CERT:-}"
@@ -50,6 +52,22 @@ ask() { # ask VAR "Question" [secret]
   if [ "${3:-}" = secret ]; then read -rsp "$q: " ans </dev/tty; echo >/dev/tty
   else read -rp "$q: " ans </dev/tty; fi
   printf -v "$var" '%s' "$ans"
+}
+
+# True if something already listens on 127.0.0.1:$1 (or on all addresses at that port).
+port_in_use() {
+  python3 - "$1" <<'PY'
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # same as the bot's server
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(0)
+finally:
+    s.close()
+sys.exit(1)
+PY
 }
 
 # Cloudflare's published IP ranges (IPv4 and IPv6), one per line; built-in copy if offline.
@@ -123,6 +141,26 @@ python3 -m venv "$INSTALL_DIR/.venv"
 "$INSTALL_DIR/.venv/bin/pip" install -q --upgrade pip
 "$INSTALL_DIR/.venv/bin/pip" install -q -r "$INSTALL_DIR/requirements.txt"
 
+# ---- pick the internal port --------------------------------------------------------
+# Stop our own running copy first so its port counts as free.
+systemctl stop "$SERVICE" 2>/dev/null || true
+if [ "$FIRST_INSTALL" = 0 ] && [ -z "$PORT_GIVEN" ]; then
+  PORT="$(sed -n 's/^PORT=\([0-9][0-9]*\)$/\1/p' "$ENV_FILE" | tail -n 1)"
+  PORT="${PORT:-8080}"
+fi
+if port_in_use "$PORT"; then
+  warn "Port $PORT is already used by another program:"
+  ss -ltnp "( sport = :$PORT )" 2>/dev/null | tail -n +2 | sed 's/^/     /' || true
+  [ -z "$PORT_GIVEN" ] || die "Choose another PORT, or stop that program."
+  NEW_PORT=""
+  for p in $(seq $((PORT + 1)) $((PORT + 200))); do
+    if ! port_in_use "$p"; then NEW_PORT="$p"; break; fi
+  done
+  [ -n "$NEW_PORT" ] || die "No free port found near $PORT. Re-run with PORT=<free port>."
+  PORT="$NEW_PORT"
+  say "Using port $PORT instead"
+fi
+
 if [ "$FIRST_INSTALL" = 1 ]; then
   WEBAPP_URL=""
   if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then WEBAPP_URL="https://$DOMAIN/app/"; fi
@@ -141,6 +179,11 @@ EOF
   umask 022
 else
   say "Keeping existing $ENV_FILE"
+  if grep -q '^PORT=' "$ENV_FILE"; then
+    sed -i "s/^PORT=.*/PORT=$PORT/" "$ENV_FILE"
+  else
+    echo "PORT=$PORT" >> "$ENV_FILE"
+  fi
   DOMAIN="$(sed -n 's#^WEBAPP_URL=https://\([^/]*\)/.*#\1#p' "$ENV_FILE")"
 fi
 
