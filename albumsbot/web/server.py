@@ -22,7 +22,8 @@ from ..config import Config
 from ..db import Database
 from .. import links
 from ..delivery import send_songs
-from ..handlers.user import DEFAULT_START_MESSAGE, START_MESSAGE_KEY
+from ..handlers.user import START_MESSAGE_KEY, default_start_message, start_message_key, start_template
+from ..i18n import LANGS, detect, set_lang, t
 from .auth import ExpiredInitData, InvalidInitData, sign_path, validate_init_data
 
 log = logging.getLogger(__name__)
@@ -124,8 +125,10 @@ async def auth_middleware(request: web.Request, handler):
     request[IS_ADMIN] = config.is_admin(user_id)
     if is_admin_path and not request[IS_ADMIN]:
         return _json_error(403, "Admins only")
-    await request.app[DB].touch_user(user_id, user.get("username"), user.get("first_name"),
-                                     user.get("last_name"), user.get("language_code"))
+    db = request.app[DB]
+    await db.touch_user(user_id, user.get("username"), user.get("first_name"),
+                        user.get("last_name"), user.get("language_code"))
+    set_lang(detect(user.get("language_code"), await db.get_user_lang(user_id)))
     return await handler(request)
 
 
@@ -169,7 +172,23 @@ def _public(request: web.Request, row: dict, kind: str) -> dict:
 
 @routes.get("/api/me")
 async def me(request: web.Request) -> web.Response:
-    return web.json_response({"user": request[USER], "is_admin": request[IS_ADMIN], "bot_username": links.BOT_USERNAME})
+    db, user = request.app[DB], request[USER]
+    saved = await db.get_user_lang(int(user["id"]))
+    return web.json_response({"user": user, "is_admin": request[IS_ADMIN], "bot_username": links.BOT_USERNAME,
+                              "lang": detect(user.get("language_code"), saved), "lang_choice": saved or "auto"})
+
+
+@routes.put("/api/me/lang")
+async def set_my_lang(request: web.Request) -> web.Response:
+    """Body {"lang": "en" | "ar" | "auto"}; shared with the bot's /language setting."""
+    body = await request.json()
+    choice = body.get("lang") if isinstance(body, dict) else None
+    if choice not in (*LANGS, "auto"):
+        return _json_error(400, "lang must be en, ar or auto")
+    user = request[USER]
+    saved = None if choice == "auto" else choice
+    await request.app[DB].set_user_lang(int(user["id"]), saved)
+    return web.json_response({"lang": detect(user.get("language_code"), saved), "lang_choice": choice})
 
 
 @routes.get("/api/public/bot")
@@ -241,7 +260,7 @@ async def send(request: web.Request) -> web.Response:
         if not isinstance(value, list) or len(value) > MAX_SONGS_PER_REQUEST:
             return _json_error(400, f"{key} must be a list of at most {MAX_SONGS_PER_REQUEST} ids")
     if not request.app[LIMITER].allow(("send", user_id), request.app[CONFIG].send_rate_per_minute):
-        return _json_error(429, "You're requesting songs too quickly. Wait a minute and try again.")
+        return _json_error(429, t("err_send_rate"))
     songs: list[dict] = []
     kind = "song"
     if body.get("album_ids"):
@@ -260,7 +279,7 @@ async def send(request: web.Request) -> web.Response:
         sent = await send_songs(bot, db, user_id, songs, source="webapp", kind=kind,
                                 protect=request.app[CONFIG].protect_content)
     except TelegramForbiddenError:
-        return _json_error(403, "I can't message you yet. Open the bot chat and press Start, then try again.")
+        return _json_error(403, t("err_start_bot"))
     except TelegramAPIError as e:
         log.exception("send failed")
         return _json_error(502, f"Telegram error: {e}")
@@ -312,9 +331,10 @@ async def admin_stats(request: web.Request) -> web.Response:
 async def admin_settings(request: web.Request) -> web.Response:
     db, config = request.app[DB], request.app[CONFIG]
     last = await db.get_setting(LAST_BACKUP_KEY)
+    start_messages = {lang: (await start_template(db, lang))[0] for lang in LANGS}
     return web.json_response({
-        "start_message": await db.get_setting(START_MESSAGE_KEY) or DEFAULT_START_MESSAGE,
-        "default_start_message": DEFAULT_START_MESSAGE,
+        "start_messages": start_messages,
+        "default_start_messages": {lang: default_start_message(lang) for lang in LANGS},
         "backup_interval_hours": config.backup_interval_hours,
         "last_backup_at": int(last) if last else None,
     })
@@ -322,17 +342,25 @@ async def admin_settings(request: web.Request) -> web.Response:
 
 @routes.put("/api/admin/settings")
 async def admin_save_settings(request: web.Request) -> web.Response:
-    """Save the start message. It is first sent to the admin as a preview, so Telegram validates the HTML."""
+    """Save the start message for one language ({"lang": "ar", "start_message": "..."}).
+
+    It is first sent to the admin as a preview, so Telegram validates the HTML.
+    """
     db, bot = request.app[DB], request.app[BOT]
     body = await request.json()
+    lang = body.get("lang", "en")
+    if lang not in LANGS:
+        return _json_error(400, "lang must be en or ar")
+    key = start_message_key(lang)
     text = str(body.get("start_message") or "").strip()
-    if not text or text == DEFAULT_START_MESSAGE:
-        await db.set_setting(START_MESSAGE_KEY, None)
+    if not text or text == default_start_message(lang):
+        await db.set_setting(key, None)
+        await db.set_setting(START_MESSAGE_KEY, None)  # older single-language message
         return web.json_response({"ok": True, "reset": True})
     if len(text) > 3500:
         return _json_error(400, "The message is too long (max 3500 characters)")
     user = request[USER]
-    preview = text.replace("{name}", html.escape(user.get("first_name") or "there"))
+    preview = text.replace("{name}", html.escape(user.get("first_name") or t("there", lang)))
     try:
         await bot.send_message(int(user["id"]), f"✏️ New start message preview:\n\n{preview}",
                                disable_notification=True)
@@ -340,7 +368,7 @@ async def admin_save_settings(request: web.Request) -> web.Response:
         pass  # admin never started the bot; can't preview, save anyway
     except TelegramAPIError as e:
         return _json_error(400, f"Telegram can't display this message: {e}. Check the HTML tags.")
-    await db.set_setting(START_MESSAGE_KEY, text)
+    await db.set_setting(key, text)
     return web.json_response({"ok": True})
 
 
@@ -352,7 +380,7 @@ async def admin_backup(request: web.Request) -> web.Response:
     except TelegramAPIError as e:
         return _json_error(502, f"Telegram error: {e}")
     if not sent:
-        return _json_error(403, "I can't message you yet. Open the bot chat and press Start, then try again.")
+        return _json_error(403, t("err_start_bot"))
     return web.json_response({"ok": True})
 
 
