@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>Albums</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <nav class="tabs" id="tabs" hidden>
+      <button class="tab active" data-tab="library">Library</button>
+      <button class="tab" data-tab="admin">Admin</button>
+    </nav>
+    <div class="search">
+      <input id="search" type="search" placeholder="Search songs, albums, artists" autocomplete="off">
+    </div>
+  </header>
+
+  <main id="view" aria-live="polite"></main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <div id="modal" class="modal" hidden>
+    <form id="modal-form" class="sheet">
+      <h3 id="modal-title"></h3>
+      <div id="modal-body"></div>
+      <div class="row end">
+        <button type="button" class="btn ghost" id="modal-cancel">Cancel</button>
+        <button type="submit" class="btn" id="modal-ok">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="static/app.js"></script>
+</body>
+</html>
