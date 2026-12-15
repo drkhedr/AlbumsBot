@@ -72,6 +72,7 @@ curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | 
 - Run the same command again to **update** (your `.env` and database are kept).
 - Logs: `journalctl -u albumsbot -f` · Config: `/opt/albumsbot/.env` (then `systemctl restart albumsbot`).
 - Use `DOMAIN=none` to run the chat bot only, without the Mini App.
+- The bot listens internally on port 8080. If another program already uses it, the installer picks the next free port and updates `.env` and Caddy to match (or set `PORT=...` yourself).
 - `BRANCH=...` installs another branch (the installer uses `main` by default).
 
 ### Behind Cloudflare (orange-cloud proxy)
