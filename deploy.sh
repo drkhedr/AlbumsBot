@@ -107,9 +107,12 @@ fi
 
 say "Fetching code ($BRANCH)"
 if [ -d "$INSTALL_DIR/.git" ]; then
-  git -C "$INSTALL_DIR" fetch -q origin "$BRANCH"
-  git -C "$INSTALL_DIR" checkout -q "$BRANCH"
-  git -C "$INSTALL_DIR" reset -q --hard "origin/$BRANCH"
+  # The checkout belongs to the service user, so tell git (running as root) that it's ours to update;
+  # otherwise git refuses with "detected dubious ownership".
+  repo_git() { git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" "$@"; }
+  repo_git fetch -q origin "$BRANCH"
+  repo_git checkout -q -B "$BRANCH" "origin/$BRANCH"
+  repo_git reset -q --hard "origin/$BRANCH"
 else
   mkdir -p "$INSTALL_DIR"
   git clone -q --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
