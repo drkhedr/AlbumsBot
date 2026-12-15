@@ -63,7 +63,7 @@ Point a domain (e.g. `music.example.com`) at your server, make sure ports 80 and
 curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | sudo bash
 ```
 
-It asks for the bot token, admin ids and domain, then installs everything: Python environment, a `systemd` service, and [Caddy](https://caddyserver.com/) for automatic HTTPS so the Mini App works. To skip the questions:
+It asks for the bot token, admin ids and domain, then installs everything: Python environment, a `systemd` service, and [nginx](https://nginx.org/) with HTTPS so the Mini App works (a Let's Encrypt certificate via certbot, or the Cloudflare setup below). To skip the questions:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | sudo BOT_TOKEN=123:abc ADMIN_IDS=111,222 DOMAIN=music.example.com bash
@@ -72,19 +72,21 @@ curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | 
 - Run the same command again to **update** (your `.env` and database are kept).
 - Logs: `journalctl -u albumsbot -f` · Config: `/opt/albumsbot/.env` (then `systemctl restart albumsbot`).
 - Use `DOMAIN=none` to run the chat bot only, without the Mini App.
-- The bot listens internally on port 8080. If another program already uses it, the installer picks the next free port and updates `.env` and Caddy to match (or set `PORT=...` yourself).
+- The bot listens internally on port 8080. If another program already uses it, the installer picks the next free port and updates `.env` and nginx to match (or set `PORT=...` yourself).
 - `BRANCH=...` installs another branch (the installer uses `main` by default).
 
 ### Behind Cloudflare (orange-cloud proxy)
 
-The installer detects when your domain's DNS record is proxied by Cloudflare and configures Caddy for it: it serves both HTTP and HTTPS **without redirecting**, which is what caused the "too many redirects" error in Cloudflare's Flexible mode. If you installed before this fix, run the install command again to update the configuration.
+The installer detects when your domain's DNS record is proxied by Cloudflare and configures nginx for it (`/etc/nginx/conf.d/albumsbot.conf`): it serves both HTTP and HTTPS **without redirecting**, so Cloudflare's Flexible mode can't loop ("too many redirects"). If you installed an earlier version that used Caddy, just run the install command again: it removes the old Caddy site, stops Caddy if it served nothing else, and sets up nginx.
+
+If you still get "too many redirects", another nginx site on the server probably also serves your domain and redirects to HTTPS. The installer lists such files; remove your domain from them and run it again.
 
 It works with Cloudflare's default **Automatic** SSL/TLS mode, so you can leave that setting alone: whichever mode Cloudflare picks (Flexible or Full), the server answers on both HTTP and HTTPS without redirecting, so there's no loop. If you prefer to choose the mode yourself (dashboard → your domain → **SSL/TLS → Overview**):
 
 | Cloudflare mode | Works? | Notes |
 |---|---|---|
 | **Automatic** (default) | ✅ | Cloudflare checks your server and uses Full or Flexible; both work. |
-| **Full** | ✅ | Traffic to your server is encrypted with a self-signed certificate Caddy creates. Nothing else to do. |
+| **Full** | ✅ | Traffic to your server is encrypted with a self-signed certificate the installer creates. Nothing else to do. |
 | **Full (strict)** | ✅ with an Origin Certificate | Create one in **SSL/TLS → Origin Server → Create Certificate**, save the certificate and private key on the server, then re-run the installer with `CF_ORIGIN_CERT=/root/cert.pem CF_ORIGIN_KEY=/root/key.pem`. Without it you'll get error 526. |
 | Flexible | ✅ | Traffic between Cloudflare and your server is unencrypted. |
 
@@ -94,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/deploy.sh | 
   sudo CF_ORIGIN_CERT=/root/cert.pem CF_ORIGIN_KEY=/root/key.pem bash
 ```
 
-The server also refuses connections that don't come from Cloudflare, so it can't be reached around Cloudflare (`CF_ONLY=no` turns this off). Detection compares the domain's IPs with [Cloudflare's published ranges](https://www.cloudflare.com/ips/). Force it with `CLOUDFLARE=yes` or turn it off with `CLOUDFLARE=no` (for a grey-cloud, DNS-only record Caddy gets a normal Let's Encrypt certificate).
+The server also refuses connections that don't come from Cloudflare, so it can't be reached around Cloudflare (`CF_ONLY=no` turns this off). Detection compares the domain's IPs with [Cloudflare's published ranges](https://www.cloudflare.com/ips/). Force it with `CLOUDFLARE=yes` or turn it off with `CLOUDFLARE=no` (for a grey-cloud, DNS-only record the installer gets a normal Let's Encrypt certificate with certbot and redirects HTTP to HTTPS).
 
 ## 3. Other ways to run
 
@@ -105,7 +107,7 @@ cp .env.example .env   # fill in BOT_TOKEN, ADMIN_IDS, WEBAPP_URL
 docker compose up -d --build
 ```
 
-The web server listens on port 8080. Put it behind any HTTPS reverse proxy (Caddy, nginx, Cloudflare Tunnel…) and set `WEBAPP_URL=https://your-domain/app/`.
+The web server listens on port 8080. Put it behind any HTTPS reverse proxy (nginx, Caddy, Cloudflare Tunnel…) and set `WEBAPP_URL=https://your-domain/app/`.
 
 ### Manually
 
@@ -137,7 +139,7 @@ python -m albumsbot.main
 
 Telegram only opens Mini Apps over HTTPS. The bot's built-in web server serves the app at `/app/` and its API at `/api/`, so you just need HTTPS in front of it:
 
-- The one-line installer does this for you with Caddy.
+- The one-line installer does this for you with nginx.
 - Otherwise use any reverse proxy to `http://127.0.0.1:8080`, or a tunnel such as `cloudflared tunnel --url http://localhost:8080` while testing.
 
 When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app and adds **📱 Open app** buttons next to the inline keyboards. Optionally, also register the app with @BotFather (`/newapp`) to get a `t.me/yourbot/app` link; the app understands `startapp=song_ID`, `startapp=album_ID` and `startapp=artist_ID` deep links (a song link opens its album with the song highlighted).
