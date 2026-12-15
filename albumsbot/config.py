@@ -43,6 +43,8 @@ class Config:
     webhook_secret: str | None = None
     # Lets you open the Mini App in a normal browser as this user id. Never enable in production.
     dev_user_id: int | None = None
+    # Send songs with Telegram's content protection (no forwarding or saving).
+    protect_content: bool = True
     # Mini App sessions (Telegram initData) older than this many seconds are rejected.
     init_data_max_age: int = 3600
     # Per-user API limits: requests per minute, and song-sending requests per minute.
@@ -79,6 +81,7 @@ def load_config() -> Config:  # noqa: C901
         webhook_base_url=(os.getenv("WEBHOOK_BASE_URL", "").strip().rstrip("/") or None),
         webhook_secret=os.getenv("WEBHOOK_SECRET", "").strip() or None,
         backup_interval_hours=float(os.getenv("BACKUP_INTERVAL_HOURS", "24") or 0),
+        protect_content=_bool(os.getenv("PROTECT_CONTENT"), default=True),
         init_data_max_age=int(os.getenv("INIT_DATA_MAX_AGE", "3600")),
         api_rate_per_minute=int(os.getenv("API_RATE_PER_MINUTE", "120")),
         send_rate_per_minute=int(os.getenv("SEND_RATE_PER_MINUTE", "10")),

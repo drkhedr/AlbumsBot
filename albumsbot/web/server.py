@@ -20,6 +20,7 @@ from aiohttp import web
 from ..backup import LAST_BACKUP_KEY, send_backup
 from ..config import Config
 from ..db import Database
+from .. import links
 from ..delivery import send_songs
 from ..handlers.user import DEFAULT_START_MESSAGE, START_MESSAGE_KEY
 from .auth import ExpiredInitData, InvalidInitData, sign_path, validate_init_data
@@ -168,7 +169,16 @@ def _public(request: web.Request, row: dict, kind: str) -> dict:
 
 @routes.get("/api/me")
 async def me(request: web.Request) -> web.Response:
-    return web.json_response({"user": request[USER], "is_admin": request[IS_ADMIN]})
+    return web.json_response({"user": request[USER], "is_admin": request[IS_ADMIN], "bot_username": links.BOT_USERNAME})
+
+
+@routes.get("/api/songs/{id}")
+async def song_info(request: web.Request) -> web.Response:
+    """Where a shared song lives (used to open song_<id> links in the app)."""
+    song = await request.app[DB].get_song(int(request.match_info["id"]))
+    if not song:
+        return _json_error(404, "Song not found")
+    return web.json_response({k: song[k] for k in ("id", "title", "album_id", "album_title", "artist_name")})
 
 
 @routes.get("/api/artists")
@@ -241,7 +251,8 @@ async def send(request: web.Request) -> web.Response:
     if len(songs) > MAX_SONGS_PER_REQUEST:
         return _json_error(400, f"Too many songs at once (max {MAX_SONGS_PER_REQUEST})")
     try:
-        sent = await send_songs(bot, db, user_id, songs, source="webapp", kind=kind)
+        sent = await send_songs(bot, db, user_id, songs, source="webapp", kind=kind,
+                                protect=request.app[CONFIG].protect_content)
     except TelegramForbiddenError:
         return _json_error(403, "I can't message you yet. Open the bot chat and press Start, then try again.")
     except TelegramAPIError as e:
