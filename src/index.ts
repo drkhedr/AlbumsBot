@@ -3,7 +3,7 @@ import { handleUpdate } from "./bot/dispatch.ts";
 import { type Env, loadConfig } from "./config.ts";
 import { makeContext } from "./context.ts";
 import { LAST_BACKUP_KEY } from "./maintenance.ts";
-import { CONNECTED, handleSetup, WEBHOOK_PATH } from "./setup.ts";
+import { CONNECTED, handleSetup, requireSetupOpen, WEBHOOK_PATH } from "./setup.ts";
 import type { Update } from "./telegram.ts";
 import { TelegramError } from "./telegram.ts";
 import { safeEqual, webhookSecret } from "./web/auth.ts";
@@ -29,7 +29,13 @@ async function route(request: Request, env: Env, exec: ExecutionContext, url: UR
   if (path.startsWith("/setup/")) return handleSetup(env, await makeContext(env, url.origin), request, url);
   if (path === "/healthz") return json({ ok: true });
   if (request.method !== "GET" && request.method !== "HEAD") throw new HttpError(405, "Method not allowed");
-  if (path === "/setup") return page("/setup");
+  if (path === "/setup") {
+    await requireSetupOpen(await makeContext(env, url.origin), request, url);
+    const res = await page("/setup");
+    const out = new Response(res.body, res);
+    out.headers.set("Cache-Control", "no-store"); // or a browser could show it after it's closed
+    return out;
+  }
   if (path === "/") return new Response(null, { status: 302, headers: { Location: "/app/" } });
   if (path === "/app") return new Response(null, { status: 302, headers: { Location: `/app/${url.search}` } });
   if (path === "/app/") return page("/");

@@ -90,7 +90,7 @@ export async function startBot(vars = {}) {
       headers: { "X-Telegram-Init-Data": initData({ user: JSON.stringify({ id: uid, first_name: "T", language_code: init.lang }) }),
         ...(init.json ? { "Content-Type": "application/json" } : {}), ...init.headers },
     }),
-    setup: (path, body, token = TOKEN) => bot.fetch(`/setup/${path}`, { method: "POST", body, headers: { "X-Bot-Token": token } }),
+    setup: (path, body, token = TOKEN) => bot.fetch(`/setup/${path}`, { method: "POST", body, headers: { "X-Bot-Token": token, "X-Setup-Key": bot.key ?? "" } }),
     async until(check, what = "condition", ms = 15000) {
       for (const end = Date.now() + ms; Date.now() < end;) {
         const r = await check();
