@@ -1,0 +1,245 @@
+/** D1 storage for artists, albums, songs, users and download statistics. */
+
+export interface Artist { id: number; name: string; bio: string | null; photo_file_id: string | null; created_at: string; album_count?: number }
+export interface Album { id: number; artist_id: number; title: string; year: number | null; cover_file_id: string | null; created_at: string; artist_name: string; song_count: number }
+export interface Song { id: number; album_id: number; title: string; track_no: number; file_id: string; file_unique_id: string | null; duration: number | null; created_at: string }
+export interface SongInfo extends Song { album_title: string; artist_id: number; artist_name: string }
+export interface Counts { artists: number; albums: number; songs: number; users: number; downloads: number }
+
+/** The same tables as the server version's SQLite file, so backups work in both directions. */
+export const TABLES: Record<string, string> = {
+  artists: `CREATE TABLE IF NOT EXISTS artists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, bio TEXT, photo_file_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  albums: `CREATE TABLE IF NOT EXISTS albums (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, artist_id INTEGER NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, year INTEGER, cover_file_id TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  songs: `CREATE TABLE IF NOT EXISTS songs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, track_no INTEGER NOT NULL DEFAULT 0, file_id TEXT NOT NULL, file_unique_id TEXT,
+    duration INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  users: `CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_name TEXT, language_code TEXT,
+    joined_at TEXT NOT NULL DEFAULT (datetime('now')), last_seen TEXT NOT NULL DEFAULT (datetime('now')), lang TEXT)`,
+  // One row per delivered song. kind = 'song' (single) or 'album' (part of "get all").
+  downloads: `CREATE TABLE IF NOT EXISTS downloads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+    song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL, album_id INTEGER REFERENCES albums(id) ON DELETE SET NULL,
+    source TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  // Admin-editable settings (e.g. the /start message) and the last backup time.
+  settings: "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+};
+export const INDEXES = [
+  "CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(artist_id)",
+  "CREATE INDEX IF NOT EXISTS idx_songs_album ON songs(album_id)",
+];
+export const DOWNLOAD_INDEXES = [
+  "CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at)",
+  "CREATE INDEX IF NOT EXISTS idx_downloads_song ON downloads(song_id)",
+];
+/** Only used on Cloudflare; not part of backups. */
+const WORKER_TABLES = [
+  // An admin's current step in a chat conversation (adding an album, editing the start message…).
+  "CREATE TABLE IF NOT EXISTS admin_state (user_id INTEGER PRIMARY KEY, step TEXT NOT NULL, data TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+];
+
+let schemaReady: Promise<unknown> | null = null; // once per isolate
+
+const ago = (days: number) => new Date(Date.now() - days * 864e5).toISOString().slice(0, 19).replace("T", " ");
+
+export class Db {
+  constructor(readonly d1: D1Database) {}
+
+  /** Create missing tables. Costs one cheap query each time Cloudflare starts a new copy of the Worker. */
+  async ready(): Promise<this> {
+    schemaReady ??= this.d1.batch([...Object.values(TABLES), ...INDEXES, ...DOWNLOAD_INDEXES, ...WORKER_TABLES]
+      .map((sql) => this.d1.prepare(sql)));
+    try {
+      await schemaReady;
+    } catch (e) {
+      schemaReady = null;
+      throw e;
+    }
+    return this;
+  }
+
+  private async all<R>(sql: string, ...params: unknown[]): Promise<R[]> {
+    return (await this.d1.prepare(sql).bind(...params).all<R>()).results;
+  }
+  private one<R>(sql: string, ...params: unknown[]): Promise<R | null> {
+    return this.d1.prepare(sql).bind(...params).first<R>();
+  }
+  private run(sql: string, ...params: unknown[]): Promise<D1Result> {
+    return this.d1.prepare(sql).bind(...params).run();
+  }
+  private async insert(sql: string, ...params: unknown[]): Promise<number> {
+    return (await this.one<{ id: number }>(`${sql} RETURNING id`, ...params))!.id;
+  }
+
+  // ---- settings and state ------------------------------------------------------
+  private async getValue(table: "settings" | "state", key: string): Promise<string | null> {
+    return (await this.one<{ value: string }>(`SELECT value FROM ${table} WHERE key = ?`, key))?.value ?? null;
+  }
+  private async setValue(table: "settings" | "state", key: string, value: string | null): Promise<void> {
+    if (value === null) await this.run(`DELETE FROM ${table} WHERE key = ?`, key);
+    else await this.run(`INSERT INTO ${table} (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value);
+  }
+  getSetting(key: string) { return this.getValue("settings", key); }
+  setSetting(key: string, value: string | null) { return this.setValue("settings", key, value); }
+  getState(key: string) { return this.getValue("state", key); }
+  setState(key: string, value: string | null) { return this.setValue("state", key, value); }
+
+  async getStep(userId: number): Promise<{ step: string; data: Record<string, any> } | null> {
+    const row = await this.one<{ step: string; data: string }>("SELECT step, data FROM admin_state WHERE user_id = ?", userId);
+    return row && { step: row.step, data: JSON.parse(row.data) };
+  }
+  async setStep(userId: number, step: string, data: Record<string, unknown> = {}): Promise<void> {
+    await this.run(`INSERT INTO admin_state (user_id, step, data) VALUES (?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET step = excluded.step, data = excluded.data`, userId, step, JSON.stringify(data));
+  }
+  async clearStep(userId: number): Promise<void> {
+    await this.run("DELETE FROM admin_state WHERE user_id = ?", userId);
+  }
+  /** Read and clear a step in one go, so a double tap can't run it twice. */
+  async takeStep(userId: number, step: string): Promise<Record<string, any> | null> {
+    const row = await this.one<{ data: string }>("DELETE FROM admin_state WHERE user_id = ? AND step = ? RETURNING data", userId, step);
+    return row && JSON.parse(row.data);
+  }
+
+  // ---- users ---------------------------------------------------------------------
+  /** Record a visit; returns the user's saved language. */
+  async touchUser(u: { id: number; username?: string; first_name?: string; last_name?: string; language_code?: string }): Promise<string | null> {
+    const row = await this.one<{ lang: string | null }>(
+      `INSERT INTO users (id, username, first_name, last_name, language_code) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET username = excluded.username, first_name = excluded.first_name,
+         last_name = excluded.last_name, language_code = excluded.language_code, last_seen = datetime('now')
+       RETURNING lang`, u.id, u.username ?? null, u.first_name ?? null, u.last_name ?? null, u.language_code ?? null);
+    return row?.lang ?? null;
+  }
+  async setUserLang(userId: number, lang: string | null): Promise<void> {
+    await this.run("UPDATE users SET lang = ? WHERE id = ?", lang, userId);
+  }
+
+  // ---- artists -------------------------------------------------------------------
+  listArtists(): Promise<Artist[]> {
+    return this.all(`SELECT a.*, (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count
+      FROM artists a ORDER BY a.name COLLATE NOCASE`);
+  }
+  getArtist(id: number): Promise<Artist | null> { return this.one("SELECT * FROM artists WHERE id = ?", id); }
+  addArtist(name: string, bio: string | null = null, photo: string | null = null): Promise<number> {
+    return this.insert("INSERT INTO artists (name, bio, photo_file_id) VALUES (?, ?, ?)", name.trim(), bio, photo);
+  }
+
+  // ---- albums ----------------------------------------------------------------------
+  listAlbums(artistId: number): Promise<Album[]> {
+    return this.all(`SELECT al.*, (SELECT COUNT(*) FROM songs s WHERE s.album_id = al.id) AS song_count
+      FROM albums al WHERE al.artist_id = ? ORDER BY al.year IS NULL, al.year DESC, al.title COLLATE NOCASE`, artistId);
+  }
+  getAlbum(id: number): Promise<Album | null> {
+    return this.one(`SELECT al.*, ar.name AS artist_name FROM albums al JOIN artists ar ON ar.id = al.artist_id WHERE al.id = ?`, id);
+  }
+  addAlbum(artistId: number, title: string, year: number | null = null, cover: string | null = null): Promise<number> {
+    return this.insert("INSERT INTO albums (artist_id, title, year, cover_file_id) VALUES (?, ?, ?, ?)", artistId, title.trim(), year, cover);
+  }
+
+  // ---- songs -----------------------------------------------------------------------
+  listSongs(albumId: number): Promise<Song[]> {
+    return this.all("SELECT * FROM songs WHERE album_id = ? ORDER BY track_no, id", albumId);
+  }
+  getSong(id: number): Promise<SongInfo | null> {
+    return this.one(`SELECT s.*, al.title AS album_title, al.artist_id, ar.name AS artist_name FROM songs s
+      JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id WHERE s.id = ?`, id);
+  }
+  getSongs(ids: number[]): Promise<Song[]> {
+    return this.all("SELECT * FROM songs WHERE id IN (SELECT value FROM json_each(?)) ORDER BY album_id, track_no, id", JSON.stringify(ids));
+  }
+  /** All songs of several albums, album by album in the given order. */
+  getAlbumSongs(albumIds: number[]): Promise<Song[]> {
+    return this.all(`SELECT s.* FROM json_each(?) j JOIN songs s ON s.album_id = j.value ORDER BY j.key, s.track_no, s.id`,
+      JSON.stringify([...new Set(albumIds)]));
+  }
+  async countSongs(albumId: number): Promise<number> {
+    return (await this.one<{ n: number }>("SELECT COUNT(*) AS n FROM songs WHERE album_id = ?", albumId))!.n;
+  }
+  /** Add a song; without trackNo it goes last. The number is picked inside the INSERT, so songs added
+      at the same moment get distinct numbers. */
+  addSong(albumId: number, title: string, file: { file_id: string; file_unique_id?: string; duration?: number }, trackNo: number | null = null): Promise<{ id: number; track_no: number }> {
+    return this.one<{ id: number; track_no: number }>(
+      `INSERT INTO songs (album_id, title, track_no, file_id, file_unique_id, duration)
+       SELECT ?1, ?2, COALESCE(?3, (SELECT COALESCE(MAX(track_no), 0) + 1 FROM songs WHERE album_id = ?1)), ?4, ?5, ?6
+       RETURNING id, track_no`,
+      albumId, title.trim(), trackNo, file.file_id, file.file_unique_id ?? null, file.duration ?? null) as Promise<{ id: number; track_no: number }>;
+  }
+
+  /** ``fields`` keys must come from code, never from a request. */
+  async update(table: "artists" | "albums" | "songs", id: number, fields: Record<string, unknown>): Promise<void> {
+    const keys = Object.keys(fields);
+    if (keys.length) await this.run(`UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`, ...Object.values(fields), id);
+  }
+  async remove(table: "artists" | "albums" | "songs", id: number): Promise<void> {
+    await this.run(`DELETE FROM ${table} WHERE id = ?`, id);
+  }
+
+  // ---- search ------------------------------------------------------------------------
+  /** instr() instead of LIKE because D1 limits LIKE patterns to 50 bytes (about 24 Arabic letters). */
+  async search(query: string, limit = 20): Promise<{ artists: Artist[]; albums: Album[]; songs: SongInfo[] }> {
+    const q = query.trim();
+    const [artists, albums, songs] = await this.d1.batch([
+      this.d1.prepare("SELECT * FROM artists WHERE instr(lower(name), lower(?)) ORDER BY name LIMIT ?").bind(q, limit),
+      this.d1.prepare(`SELECT al.*, ar.name AS artist_name FROM albums al JOIN artists ar ON ar.id = al.artist_id
+        WHERE instr(lower(al.title), lower(?)) ORDER BY al.title LIMIT ?`).bind(q, limit),
+      this.d1.prepare(`SELECT s.*, al.title AS album_title, ar.name AS artist_name FROM songs s
+        JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id
+        WHERE instr(lower(s.title), lower(?)) ORDER BY s.title LIMIT ?`).bind(q, limit),
+    ]);
+    return { artists: artists.results as Artist[], albums: albums.results as Album[], songs: songs.results as SongInfo[] };
+  }
+
+  // ---- stats -------------------------------------------------------------------------
+  /** Log delivered songs in one statement, so songs of one request share the same timestamp. */
+  async logDownloads(userId: number, songs: { id: number; album_id: number }[], source: string, kind: string): Promise<void> {
+    if (!songs.length) return;
+    await this.run(`INSERT INTO downloads (user_id, song_id, album_id, source, kind)
+      SELECT ?1, (SELECT id FROM songs WHERE id = json_extract(value, '$[0]')),
+             (SELECT id FROM albums WHERE id = json_extract(value, '$[1]')), ?2, ?3 FROM json_each(?4)`,
+      userId, source, kind, JSON.stringify(songs.map((s) => [s.id, s.album_id])));
+  }
+
+  async counts(): Promise<Counts> {
+    return (await this.one<Counts>(`SELECT (SELECT COUNT(*) FROM artists) AS artists, (SELECT COUNT(*) FROM albums) AS albums,
+      (SELECT COUNT(*) FROM songs) AS songs, (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM downloads) AS downloads`))!;
+  }
+
+  async stats() {
+    const [d1, d7, d14, d30] = [ago(1), ago(7), ago(14), ago(30)];
+    const p = (sql: string, ...params: unknown[]) => this.d1.prepare(sql).bind(...params);
+    const [users, catalog, downloads, albums, daily, topSongs, topAlbums, recent] = (await this.d1.batch<any>([
+      p(`SELECT COUNT(*) AS total, COALESCE(SUM(joined_at >= ?1), 0) AS new_today, COALESCE(SUM(joined_at >= ?2), 0) AS new_7d,
+          COALESCE(SUM(joined_at >= ?3), 0) AS new_30d, COALESCE(SUM(last_seen >= ?1), 0) AS active_today,
+          COALESCE(SUM(last_seen >= ?2), 0) AS active_7d FROM users`, d1, d7, d30),
+      p(`SELECT (SELECT COUNT(*) FROM artists) AS artists, (SELECT COUNT(*) FROM albums) AS albums, (SELECT COUNT(*) FROM songs) AS songs`),
+      p(`SELECT COUNT(*) AS total, COALESCE(SUM(created_at >= ?1), 0) AS today, COALESCE(SUM(created_at >= ?2), 0) AS last_7d,
+          COALESCE(SUM(source = 'bot'), 0) AS via_bot, COALESCE(SUM(source = 'webapp'), 0) AS via_webapp FROM downloads`, d1, d7),
+      p("SELECT COUNT(*) AS n FROM (SELECT 1 FROM downloads WHERE kind = 'album' GROUP BY user_id, album_id, created_at)"),
+      p(`SELECT date(created_at) AS day, COUNT(*) AS downloads, COUNT(DISTINCT user_id) AS users
+          FROM downloads WHERE created_at >= ? GROUP BY day ORDER BY day`, d14),
+      // Count first, then look up names, so each list reads the downloads table only once.
+      p(`SELECT s.id, s.title, al.title AS album_title, ar.name AS artist_name, d.n AS downloads
+          FROM (SELECT song_id, COUNT(*) AS n FROM downloads WHERE song_id IS NOT NULL GROUP BY song_id ORDER BY n DESC LIMIT 10) d
+          JOIN songs s ON s.id = d.song_id JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id
+          ORDER BY d.n DESC, s.id`),
+      p(`SELECT al.id, al.title, ar.name AS artist_name, d.n AS downloads
+          FROM (SELECT album_id, COUNT(*) AS n FROM downloads WHERE album_id IS NOT NULL GROUP BY album_id ORDER BY n DESC LIMIT 10) d
+          JOIN albums al ON al.id = d.album_id JOIN artists ar ON ar.id = al.artist_id ORDER BY d.n DESC, al.id`),
+      p(`WITH recent AS (SELECT id, username, first_name, last_name, joined_at, last_seen FROM users ORDER BY last_seen DESC LIMIT 20),
+          n AS (SELECT user_id, COUNT(*) AS n FROM downloads WHERE user_id IN (SELECT id FROM recent) GROUP BY user_id)
+          SELECT recent.*, COALESCE(n.n, 0) AS downloads FROM recent LEFT JOIN n ON n.user_id = recent.id ORDER BY last_seen DESC`),
+    ])).map((r) => r.results);
+    return {
+      users: users[0], catalog: catalog[0], downloads: { ...downloads[0], full_albums: albums[0].n },
+      daily, top_songs: topSongs, top_albums: topAlbums, recent_users: recent,
+    };
+  }
+}
+export type Stats = Awaited<ReturnType<Db["stats"]>>;

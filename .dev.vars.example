@@ -1,0 +1,3 @@
+# Local testing with `npm run dev`: copy to .dev.vars. On Cloudflare set these as secrets/variables.
+BOT_TOKEN=123456789:replace-me
+ADMIN_IDS=111111111

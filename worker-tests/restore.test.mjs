@@ -1,0 +1,206 @@
+/** Backups, restores and the /setup page. Fixtures were written by the server version (make_fixtures.py). */
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, test } from "node:test";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { ADMIN, buttons, fixture, ORIGIN, startBot, TOKEN, USER } from "./harness.mjs";
+
+let bot;
+beforeEach(async () => { bot = await startBot(); });
+afterEach(() => bot.mf.dispose());
+
+function openDb(bytes) {
+  const file = join(mkdtempSync(join(tmpdir(), "albumsbot-")), "x.db");
+  writeFileSync(file, bytes);
+  return new DatabaseSync(file);
+}
+const dump = (db, table) => db.prepare(`SELECT * FROM ${table} ORDER BY 1`).all().map((r) => ({ ...r }));
+const doc = (file_id, file_name = "albums-backup-2026-01-01_00-00.db.gz") => ({ document: { file_id, file_name, mime_type: "application/gzip" } });
+
+/** Send a backup in the chat and confirm. */
+async function restoreInChat(bytes, id = "bk") {
+  bot.files[id] = bytes;
+  await bot.msg(ADMIN, undefined, doc(id));
+  const ask = await bot.until(() => bot.of("sendMessage").find((c) => buttons(c).some((b) => b.callback_data === "adm:restore_ok::0:0")), "confirmation");
+  await bot.tap(ADMIN, "adm:restore_ok::0:0");
+  await bot.until(() => bot.texts().some((t) => /Backup restored|was not restored/.test(t)), "restore");
+  return ask;
+}
+
+test("restoring a server backup in the chat brings everything back, ids included", async () => {
+  const ask = await restoreInChat(fixture("backup.db.gz"));
+  assert.match(ask.text, /1 artists · 2 albums · 11 songs\n2 users · 12 songs delivered/);
+  assert.equal(bot.of("sendDocument").length, 0); // nothing here worth saving first
+
+  const source = openDb(gunzipSync(fixture("backup.db.gz")));
+  for (const table of ["artists", "albums", "songs"]) {
+    assert.deepEqual(await bot.sql(`SELECT * FROM ${table} ORDER BY id`), dump(source, table), table);
+  }
+  assert.deepEqual((await bot.sql("SELECT id, first_name, lang, joined_at FROM users WHERE id <> ? ORDER BY id", ADMIN)),
+    dump(source, "users").map(({ id, first_name, lang, joined_at }) => ({ id, first_name, lang, joined_at })));
+  assert.deepEqual(await bot.sql("SELECT key, value FROM settings"), [{ key: "start_message.ar", value: "<b>أهلًا</b> {name}" }]);
+  await bot.until(async () => (await bot.sql("SELECT COUNT(*) AS n FROM downloads"))[0].n === 12, "statistics");
+  assert.deepEqual(await bot.sql("SELECT song_id, kind, source, created_at FROM downloads ORDER BY id"),
+    dump(source, "downloads").map(({ song_id, kind, source: s, created_at }) => ({ song_id, kind, source: s, created_at })));
+
+  // Old shared links and the custom greeting work.
+  await bot.msg(USER, "/start song_5", { lang: "en" });
+  assert.equal(bot.last("sendAudio").audio, "file-5");
+  await bot.msg(USER, "/start");
+  assert.match(bot.last("sendMessage").text, /^<b>أهلًا<\/b> U2000/);
+  // Song 13 was deleted before the backup; its number isn't given to a new song.
+  await bot.tap(ADMIN, "adm:pick:songs_album:1:0");
+  await bot.msg(ADMIN, undefined, { audio: { file_id: "new", title: "New" } });
+  assert.equal((await bot.sql("SELECT id FROM songs WHERE file_id = 'new'"))[0].id, 14);
+});
+
+test("replying /restore to an old backup message works, and cancelling changes nothing", async () => {
+  await bot.library();
+  bot.files.old = fixture("backup.db.gz");
+  await bot.msg(ADMIN, "/restore", { reply_to_message: { message_id: 1, chat: { id: ADMIN, type: "private" }, ...doc("old") } });
+  await bot.until(() => bot.texts().some((t) => t.includes("In the backup")), "confirmation");
+  await bot.tap(ADMIN, "adm:restore_no::0:0");
+  await bot.tap(ADMIN, "adm:restore_ok::0:0");
+  assert.match(bot.last("answerCallbackQuery").text, /no longer active/);
+  assert.equal((await bot.sql("SELECT name FROM artists"))[0].name, "The Band");
+});
+
+test("existing data is sent as a backup first; without that nothing is replaced", async () => {
+  await bot.library();
+  await bot.msg(USER, "/start");
+  bot.fail.push((c) => c.method === "sendDocument" && { status: 403, body: { description: "Forbidden" } });
+  await restoreInChat(fixture("backup.db.gz"));
+  assert.ok(bot.texts().some((t) => t.includes("was not restored")));
+  assert.equal((await bot.sql("SELECT name FROM artists"))[0].name, "The Band");
+
+  bot.fail.length = bot.calls.length = 0;
+  await restoreInChat(fixture("backup.db.gz"), "bk2");
+  const saved = bot.last("sendDocument");
+  assert.equal(saved.disable_notification, "true");
+  const db = openDb(gunzipSync(saved.files.document.data));
+  assert.equal(dump(db, "songs").length, 12);
+  assert.equal((await bot.sql("SELECT name FROM artists"))[0].name, "أم كلثوم");
+  // Undo: the safety backup restores too.
+  bot.calls.length = 0;
+  await restoreInChat(saved.files.document.data, "undo");
+  assert.equal((await bot.sql("SELECT name FROM artists"))[0].name, "The Band");
+});
+
+test("a backup from the first release: missing tables and columns, repeated track numbers, WAL mode", async () => {
+  const raw = gunzipSync(fixture("old.db.gz"));
+  assert.equal(raw[18], 2); // really is in WAL mode
+  await restoreInChat(raw);
+  assert.deepEqual(await bot.sql("SELECT title, track_no FROM songs ORDER BY id"), [
+    { title: "B0", track_no: 1 }, { title: "B1", track_no: 2 }, { title: "B2", track_no: 3 }, { title: "F1", track_no: 5 }, { title: "F2", track_no: 9 }]);
+  assert.equal((await bot.sql("SELECT lang FROM users WHERE id = 5"))[0].lang, null);
+});
+
+test("wrong, damaged and huge files are refused and change nothing", async () => {
+  await bot.library();
+  const good = gunzipSync(fixture("backup.db.gz"));
+  const damaged = Buffer.from(good);
+  damaged.fill(0xff, 4096, 12000);
+  const cases = { text: Buffer.from("hello"), cut: fixture("backup.db.gz").subarray(0, 900), damaged, bomb: gzipSync(Buffer.alloc(40 * 1024 * 1024)) };
+  for (const [name, bytes] of Object.entries(cases)) {
+    bot.files[name] = bytes;
+    bot.calls.length = 0;
+    await bot.msg(ADMIN, undefined, doc(name));
+    await bot.until(() => bot.texts().some((t) => /isn't an AlbumsBot backup|too big/.test(t)), name);
+  }
+  assert.equal((await bot.sql("SELECT COUNT(*) AS n FROM songs"))[0].n, 12);
+});
+
+test("a failure while writing leaves the old data in place", async () => {
+  await bot.library();
+  const file = join(mkdtempSync(join(tmpdir(), "albumsbot-")), "bad.db");
+  writeFileSync(file, gunzipSync(fixture("backup.db.gz")));
+  const db = new DatabaseSync(file, { enableForeignKeyConstraints: false });
+  db.exec("UPDATE songs SET album_id = 999 WHERE id = 5"); // points to an album that doesn't exist
+  db.close();
+  await restoreInChat(readFileSync(file));
+  assert.ok(bot.texts().some((t) => t.includes("was not restored") && t.includes("database refused")));
+  assert.equal((await bot.sql("SELECT COUNT(*) AS n FROM songs"))[0].n, 12);
+  assert.equal((await bot.sql("SELECT name FROM artists"))[0].name, "The Band");
+});
+
+test("backups made here open as a normal SQLite file with the server version's tables", async () => {
+  await restoreInChat(fixture("backup.db.gz"));
+  await bot.msg(USER, "/backup");
+  assert.equal(bot.of("sendDocument").length, 0);
+  await bot.msg(ADMIN, "/backup"); // may run while statistics are still being copied: they must be in it anyway
+  const file = (await bot.until(() => bot.last("sendDocument"), "backup")).files.document;
+  assert.match(file.name, /^albums-backup-\d{4}-\d\d-\d\d_\d\d-\d\d\.db\.gz$/);
+  const ours = openDb(gunzipSync(file.data));
+  const theirs = openDb(gunzipSync(fixture("backup.db.gz")));
+  for (const t of ["artists", "albums", "songs"]) assert.deepEqual(dump(ours, t), dump(theirs, t), t);
+  assert.equal(dump(ours, "downloads").length, 12);
+  assert.deepEqual(dump(ours, "sqlite_sequence").find((r) => r.name === "songs"), { name: "songs", seq: 13 });
+  const columns = (db, t) => db.prepare(`SELECT name FROM pragma_table_info('${t}')`).all().map((r) => r.name);
+  for (const t of ["artists", "albums", "songs", "users", "downloads", "settings"]) assert.deepEqual(columns(ours, t), columns(theirs, t), t);
+});
+
+test("a large backup: statistics follow in the background, within the free daily allowance", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "albumsbot-")), "big.db");
+  writeFileSync(file, gunzipSync(fixture("backup.db.gz")));
+  const db = new DatabaseSync(file);
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 8000)
+    INSERT INTO users (id, first_name) SELECT 10000 + i, 'مستخدم رقم ' || i || printf('%0100d', i) FROM n`);
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000)
+    INSERT INTO downloads (user_id, song_id, album_id, source, kind) SELECT 10000 + i % 8000, 1, 1, 'bot', 'song' FROM n`);
+  db.close();
+  await restoreInChat(readFileSync(file));
+  assert.ok(bot.texts().some((t) => t.includes("30012 rows")));
+  assert.equal((await bot.sql("SELECT COUNT(*) AS n FROM users WHERE id BETWEEN 10001 AND 20000"))[0].n, 8000);
+  const count = async () => (await bot.sql("SELECT COUNT(*) AS n FROM downloads"))[0].n;
+  await bot.until(async () => (await count()) >= 20000, "statistics", 30000);
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal(await count(), 20000); // the rest waits for tomorrow's allowance
+  bot.calls.length = 0;
+  await bot.msg(ADMIN, "/backup"); // and is still part of today's backups
+  const doc2 = (await bot.until(() => bot.last("sendDocument"), "backup")).files.document;
+  assert.equal(openDb(gunzipSync(doc2.data)).prepare("SELECT COUNT(*) AS n FROM downloads").get().n, 30012);
+});
+
+test("setup page: token check, restore by upload, connect and disconnect", async () => {
+  assert.equal((await bot.setup("status", undefined, "nope")).status, 401);
+  const status = await (await bot.setup("status")).json();
+  assert.deepEqual([status.bot, status.connected, status.admins, status.counts.songs], ["AlbumsTestBot", false, 1, 0]);
+
+  const checked = await (await bot.setup("restore", fixture("backup.db.gz"))).json();
+  assert.equal(checked.backup.songs, 11);
+  assert.equal((await bot.sql("SELECT COUNT(*) AS n FROM songs"))[0].n, 0);
+  assert.equal((await bot.setup("restore?apply=1", fixture("backup.db.gz"))).status, 200);
+  assert.equal((await bot.sql("SELECT COUNT(*) AS n FROM songs"))[0].n, 11);
+  const bad = await bot.setup("restore?apply=1", Buffer.from("nope"));
+  assert.deepEqual([bad.status, (await bad.json()).error], [400, "restore_err_format"]);
+  assert.equal(bot.of("setWebhook").length, 0); // restoring never touches the live bot
+
+  await bot.setup("connect");
+  const hook = bot.last("setWebhook");
+  assert.equal(hook.url, `${ORIGIN}/telegram/webhook`);
+  assert.match(hook.secret_token, /^[0-9a-f]{64}$/);
+  assert.equal(hook.drop_pending_updates, false);
+  assert.equal(bot.last("setChatMenuButton").menu_button.web_app.url, `${ORIGIN}/app/`);
+  assert.ok(bot.of("setMyCommands").some((c) => c.language_code === "ar" && c.scope?.chat_id === ADMIN));
+  assert.equal((await (await bot.setup("status")).json()).connected, true);
+  await bot.setup("disconnect");
+  assert.equal((await (await bot.setup("status")).json()).connected, false);
+  assert.ok(!JSON.stringify(status).includes(TOKEN));
+});
+
+test("scheduled backups run only while the bot is connected here, and only when due", async () => {
+  const worker = await bot.mf.getWorker();
+  await worker.scheduled({ cron: "7 * * * *" });
+  assert.equal(bot.of("sendDocument").length, 0);
+  await bot.setup("connect");
+  await worker.scheduled({ cron: "7 * * * *" });
+  assert.equal(bot.of("sendDocument").length, 1);
+  await worker.scheduled({ cron: "7 * * * *" });
+  assert.equal(bot.of("sendDocument").length, 1);
+  await bot.sql("UPDATE settings SET value = CAST(value - 86400 AS TEXT) WHERE key = 'last_backup_at'");
+  await worker.scheduled({ cron: "7 * * * *" });
+  assert.equal(bot.of("sendDocument").length, 2);
+});
