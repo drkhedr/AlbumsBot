@@ -59,5 +59,17 @@ export async function signPath(path: string, token: string): Promise<string> {
   return hex(await hmac(await derivedKey("albumsbot-url:", token), path)).slice(0, 20);
 }
 
+const SETUP_KEY_SECONDS = 15 * 60;
+/** Opens the /setup page for 15 minutes; only the bot can make one. */
+export async function makeSetupKey(token: string): Promise<string> {
+  const until = Math.floor(Date.now() / 1000) + SETUP_KEY_SECONDS;
+  return `${until}.${await signPath(`setup:${until}`, token)}`;
+}
+export async function validSetupKey(key: string, token: string): Promise<boolean> {
+  const [until, sig] = key.split(".");
+  if (!token || !/^\d+$/.test(until) || Number(until) < Date.now() / 1000) return false;
+  return safeEqual(sig ?? "", await signPath(`setup:${until}`, token));
+}
+
 /** Telegram sends this with every webhook call, which proves the call is from Telegram. */
 export const webhookSecret = async (token: string) => hex(await derivedKey("albumsbot-webhook:", token));

@@ -16,7 +16,7 @@
       restored: "✅ Backup restored. Delivery statistics keep copying in the background.",
       connect_title: "2. Start the bot here",
       connect_text: "This moves the bot to Cloudflare straight away. Then stop the bot on the old server, or it will take the bot back when it restarts.",
-      connect: "🚀 Start the bot on Cloudflare", reconnect: "🔄 Connect again", connected: "✅ The bot now runs on Cloudflare. Send it /start to try it.",
+      connect: "🚀 Start the bot on Cloudflare", reconnect: "🔄 Connect again", connected: "✅ The bot now runs on Cloudflare. Send it /start to try it. This page is now closed to others; send /setup to the bot to open it again.",
       disconnect: "Disconnect (go back to the old server)", disconnected: "Disconnected. Start the bot on the old server again.",
       wrong_token: "That's not this bot's token.", no_token: "BOT_TOKEN isn't set. Add it in Cloudflare under Settings → Variables and Secrets, then reload.",
       no_admins: "ADMIN_IDS isn't set. Add it in Cloudflare under Settings → Variables and Secrets.",
@@ -24,6 +24,7 @@
       restore_err_format: "This file isn't an AlbumsBot backup, or it's damaged.", restore_err_size: "This backup is too big to restore here.",
       restore_err_safety: "Couldn't send the admins a backup of the current data first, so nothing was changed. Press Start in the bot chat and try again.",
       restore_err_database: "The database refused the data, so nothing was changed. The free daily limit may be used up: try again after 00:00 UTC.",
+      expired: "This link has expired. Send /setup to the bot for a new one.",
       failed: "Something went wrong. Please try again.",
     },
     ar: {
@@ -40,7 +41,7 @@
       restored: "✅ تمت استعادة النسخة. يستمر نسخ إحصائيات الإرسال في الخلفية.",
       connect_title: "2. تشغيل البوت هنا",
       connect_text: "ينقل هذا البوت إلى Cloudflare فورًا. بعدها أوقف البوت على الخادم القديم، وإلا سيستعيده عند إعادة تشغيله.",
-      connect: "🚀 تشغيل البوت على Cloudflare", reconnect: "🔄 إعادة الاتصال", connected: "✅ يعمل البوت الآن على Cloudflare. أرسل له /start للتجربة.",
+      connect: "🚀 تشغيل البوت على Cloudflare", reconnect: "🔄 إعادة الاتصال", connected: "✅ يعمل البوت الآن على Cloudflare. أرسل له /start للتجربة. أُغلقت هذه الصفحة أمام الآخرين؛ أرسل /setup إلى البوت لفتحها مجددًا.",
       disconnect: "قطع الاتصال (العودة إلى الخادم القديم)", disconnected: "تم قطع الاتصال. شغّل البوت على الخادم القديم مرة أخرى.",
       wrong_token: "هذا ليس رمز هذا البوت.", no_token: "لم يتم ضبط BOT_TOKEN. أضفه في Cloudflare من Settings ← Variables and Secrets ثم أعد تحميل الصفحة.",
       no_admins: "لم يتم ضبط ADMIN_IDS. أضفه في Cloudflare من Settings ← Variables and Secrets.",
@@ -48,11 +49,13 @@
       restore_err_format: "هذا الملف ليس نسخة احتياطية من AlbumsBot، أو أنه تالف.", restore_err_size: "هذه النسخة أكبر من أن تُستعاد هنا.",
       restore_err_safety: "تعذّر إرسال نسخة من البيانات الحالية إلى المشرفين أولًا، لذلك لم يتغير شيء. اضغط «ابدأ» في محادثة البوت ثم حاول مجددًا.",
       restore_err_database: "رفضت قاعدة البيانات البيانات، ولم يتغير شيء. ربما استُهلك الحد اليومي المجاني: حاول بعد الساعة 00:00 بتوقيت UTC.",
+      expired: "انتهت صلاحية هذا الرابط. أرسل /setup إلى البوت للحصول على رابط جديد.",
       failed: "حدث خطأ ما. حاول مرة أخرى.",
     },
   };
   const $ = (id) => document.getElementById(id);
   let lang = (navigator.language || "").toLowerCase().startsWith("ar") ? "ar" : "en";
+  let key = new URLSearchParams(location.search).get("key") || "";
   let token = "", status = null, file = null, checked = null, message = ["", {}];
   const T = (key, vars = {}) => STRINGS[lang][key].replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
   const lines = (el, rows) => el.replaceChildren(...rows.filter(Boolean).map(([label, text]) => {
@@ -76,11 +79,12 @@
     $("compare").hidden = $("restore").hidden = !checked;
     if (checked) lines($("compare"), [[T("in_backup"), T("counts", checked.backup)], [T("in_bot"), T("counts", checked.current)], ["", T("replaces")]]);
   }
-  const say = (key, vars) => { message = [key, vars]; paint(); };
+  const say = (text, vars) => { message = [text, vars]; paint(); };
 
   async function post(path, body) {
-    const res = await fetch(`/setup/${path}`, { method: "POST", headers: { "X-Bot-Token": token }, body });
+    const res = await fetch(`/setup/${path}`, { method: "POST", headers: { "X-Bot-Token": token, "X-Setup-Key": key }, body });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 404) throw new Error("expired");
     if (!res.ok) throw new Error(data.code || data.error || "failed");
     return data;
   }
@@ -107,7 +111,7 @@
     checked = null; $("file").value = "";
     status = await post("status"); say("restored");
   });
-  $("connect").onclick = () => run(async () => { await post("connect"); status = await post("status"); say("connected"); });
+  $("connect").onclick = () => run(async () => { key = (await post("connect")).key; status = await post("status"); say("connected"); });
   $("disconnect").onclick = () => run(async () => { await post("disconnect"); status = await post("status"); say("disconnected"); });
   paint();
 })();

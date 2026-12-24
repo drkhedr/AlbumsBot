@@ -5,6 +5,7 @@ import { esc, isLang, LANGS, type Key, type Lang } from "../i18n.ts";
 import { adm, btn, kb, nav, PAGE_SIZE, pageOf } from "../keyboards.ts";
 import { RESTORE_STEP } from "../maintenance.ts";
 import { type Button, type CallbackQuery, type FileInfo, htmlText, type Markup, type Message } from "../telegram.ts";
+import { makeSetupKey } from "../web/auth.ts";
 import { answer, fillName, renderAlbum, renderArtist, renderHome, START_KEY, startKey, startTemplate, type View } from "./user.ts";
 
 function menuKb(ctx: Ctx): Markup {
@@ -107,6 +108,12 @@ export async function adminMessage(ctx: Ctx, m: Message, command: string | null)
     case "backup":
       await maintenance(ctx).enqueue({ type: "backup", chatId: chat, lang: ctx.lang });
       return true;
+    case "setup": {
+      if (m.chat.type !== "private" || !ctx.cfg.webappUrl) return true; // the link is only for this admin
+      const url = `${new URL(ctx.cfg.webappUrl).origin}/setup?key=${await makeSetupKey(ctx.cfg.token)}`;
+      await say(t("adm_setup_link"), kb([{ text: t("adm_btn_setup"), url }]));
+      return true;
+    }
     case "restore": {
       const doc = backupFile(m.reply_to_message);
       if (doc) await checkBackup(ctx, m, uid, doc);
