@@ -16,6 +16,7 @@ export interface Env {
   PROTECT_CONTENT?: string;
   INIT_DATA_MAX_AGE?: string;
   BACKUP_INTERVAL_HOURS?: string;
+  SETUP_OPEN?: string;
 }
 
 export interface Config {

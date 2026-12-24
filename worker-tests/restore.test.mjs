@@ -185,8 +185,24 @@ test("setup page: token check, restore by upload, connect and disconnect", async
   assert.equal(hook.drop_pending_updates, false);
   assert.equal(bot.last("setChatMenuButton").menu_button.web_app.url, `${ORIGIN}/app/`);
   assert.ok(bot.of("setMyCommands").some((c) => c.language_code === "ar" && c.scope?.chat_id === ADMIN));
+  // Now the page is closed: even the right token gets nothing without a link from the bot.
+  bot.key = "";
+  assert.equal((await bot.setup("status")).status, 404);
+  await bot.msg(USER, "/setup");
+  assert.equal(bot.of("sendMessage").length, 0);
+  await bot.msg(ADMIN, "/setup");
+  const link = new URL(buttons(bot.last("sendMessage"))[0].url);
+  assert.equal(link.origin + link.pathname, `${ORIGIN}/setup`);
+  assert.equal((await bot.fetch(link.pathname + link.search)).status, 200);
+  bot.key = link.searchParams.get("key");
+  assert.equal((await bot.setup("status", undefined, "nope")).status, 401); // the link alone isn't enough
   assert.equal((await (await bot.setup("status")).json()).connected, true);
+  const [until, sig] = bot.key.split(".");
+  for (const bad of ["", "x", `${Number(until) + 9999}.${sig}`, `1.${sig}`]) {
+    assert.equal((await bot.fetch(`/setup?key=${bad}`)).status, 404, bad);
+  }
   await bot.setup("disconnect");
+  bot.key = "";
   assert.equal((await (await bot.setup("status")).json()).connected, false);
   assert.ok(!JSON.stringify(status).includes(TOKEN));
 });
@@ -203,4 +219,29 @@ test("scheduled backups run only while the bot is connected here, and only when 
   await bot.sql("UPDATE settings SET value = CAST(value - 86400 AS TEXT) WHERE key = 'last_backup_at'");
   await worker.scheduled({ cron: "7 * * * *" });
   assert.equal(bot.of("sendDocument").length, 2);
+});
+
+test("a stranger can't use any setup action, and guessing is limited", async () => {
+  for (const path of ["status", "restore", "restore?apply=1", "connect", "disconnect"]) {
+    const r = await bot.setup(path, path.startsWith("restore") ? fixture("backup.db.gz") : undefined, "");
+    assert.deepEqual([r.status, await r.json()], [401, { error: "Wrong token", code: "wrong_token" }], path);
+  }
+  const codes = [];
+  for (let i = 0; i < 7; i++) codes.push((await bot.setup("status", undefined, `guess${i}`)).status);
+  assert.deepEqual(codes, [401, 401, 401, 401, 401, 429, 429]);
+  assert.equal((await bot.setup("status")).status, 200); // the owner isn't locked out
+  assert.ok(!bot.calls.some((c) => /Webhook$/.test(c.method)));
+  assert.equal((await bot.sql("SELECT COUNT(*) AS n FROM songs"))[0].n, 0);
+});
+
+test("without a bot token nothing works; SETUP_OPEN reopens a closed page", async () => {
+  const none = await startBot({ BOT_TOKEN: "" });
+  for (const path of ["status", "restore", "connect", "disconnect"]) assert.equal((await none.setup(path, undefined, "")).status, 503, path);
+  await none.mf.dispose();
+  const open = await startBot({ SETUP_OPEN: "1" });
+  await open.setup("connect");
+  assert.equal((await open.fetch("/setup")).status, 200);
+  assert.equal((await open.setup("status")).status, 200);
+  assert.equal((await open.setup("status", undefined, "x")).status, 401);
+  await open.mf.dispose();
 });

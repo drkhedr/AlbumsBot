@@ -1,19 +1,28 @@
 /** The owner's /setup page: check the installation, load a backup, and move the bot here.
-    Every call must carry the bot token, which only the owner knows. */
+    Every call must carry the bot token, which only the owner knows. Once the bot runs here the page
+    is closed as well: it opens only with a link the bot sends to an admin (/setup in the chat). */
 import type { Env } from "./config.ts";
 import type { Ctx } from "./context.ts";
 import { LANGS, translator } from "./i18n.ts";
 import { retrying } from "./telegram.ts";
-import { safeEqual, webhookSecret } from "./web/auth.ts";
+import { makeSetupKey, safeEqual, validSetupKey, webhookSecret } from "./web/auth.ts";
 import { HttpError, json } from "./web/http.ts";
 
 export const WEBHOOK_PATH = "/telegram/webhook";
 export const CONNECTED = "connected"; // state key: set while Telegram sends updates here
 
+/** Closed pages answer like pages that don't exist. SETUP_OPEN=1 (set in the Cloudflare dashboard)
+    opens it for an owner whose bot can't send the link. */
+export async function requireSetupOpen(ctx: Ctx, request: Request, url: URL): Promise<void> {
+  if (ctx.env.SETUP_OPEN?.trim() === "1" || !(await ctx.db.getState(CONNECTED))) return;
+  const key = request.headers.get("X-Setup-Key") || url.searchParams.get("key") || "";
+  if (!(await validSetupKey(key, ctx.cfg.token))) throw new HttpError(404, "Not found");
+}
+
 /** Command menus in both languages, and the menu button that opens the Mini App. */
 async function setupBotUi(ctx: Ctx): Promise<void> {
   const common = ["start", "search", "language", "help"] as const;
-  const admin = [...common, "admin", "stats", "backup", "restore", "cancel"] as const;
+  const admin = [...common, "admin", "stats", "backup", "restore", "setup", "cancel"] as const;
   for (const lang of LANGS) {
     const t = translator(lang);
     const list = (names: readonly (typeof admin)[number][]) => names.map((n) => ({ command: n, description: t(`cmd_${n}`) }));
@@ -28,12 +37,14 @@ async function setupBotUi(ctx: Ctx): Promise<void> {
 }
 
 export async function handleSetup(env: Env, ctx: Ctx, request: Request, url: URL): Promise<Response> {
+  await requireSetupOpen(ctx, request, url);
   if (!ctx.cfg.token) throw new HttpError(503, "BOT_TOKEN is not set", "no_token");
   if (request.method !== "POST") throw new HttpError(405, "Use POST");
-  if (!(await env.API_LIMITER.limit({ key: `setup:${request.headers.get("CF-Connecting-IP")}` })).success) {
-    throw new HttpError(429, "Too many requests", "slow_down");
+  if (!safeEqual(request.headers.get("X-Bot-Token")?.trim() ?? "", ctx.cfg.token)) {
+    // Only wrong guesses count: 10 a minute per address.
+    const { success } = await env.SEND_LIMITER.limit({ key: `setup:${request.headers.get("CF-Connecting-IP")}` });
+    throw success ? new HttpError(401, "Wrong token", "wrong_token") : new HttpError(429, "Too many requests", "slow_down");
   }
-  if (!safeEqual(request.headers.get("X-Bot-Token")?.trim() ?? "", ctx.cfg.token)) throw new HttpError(401, "Wrong token", "wrong_token");
   const webhook = url.origin + WEBHOOK_PATH;
   const secret = await webhookSecret(ctx.cfg.token);
 
@@ -60,7 +71,7 @@ export async function handleSetup(env: Env, ctx: Ctx, request: Request, url: URL
         url: webhook, secret_token: secret, allowed_updates: ["message", "callback_query"], drop_pending_updates: false,
       }));
       await ctx.db.setState(CONNECTED, "1");
-      return json({ ok: true });
+      return json({ ok: true, key: await makeSetupKey(ctx.cfg.token) }); // keeps this visit going
     case "/setup/disconnect":
       await ctx.tg.call("deleteWebhook", { drop_pending_updates: false });
       await ctx.db.setState(CONNECTED, null);
