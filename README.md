@@ -68,9 +68,11 @@ Open `https://albumsbot.<your-subdomain>.workers.dev/setup` and enter the bot to
 
 To go back, press **Disconnect** on the same page and start the old server again.
 
+**Who can use `/setup`:** every action needs the bot token, so a stranger who finds the page can't see or change anything. Once the bot runs on Cloudflare the page is closed too, and answers "Not found". To open it again, send `/setup` to the bot as an admin: you get a link that works for 15 minutes (the token is still needed). If the bot can't answer, add the variable `SETUP_OPEN` = `1` in the Cloudflare dashboard, and remove it afterwards.
+
 ### 3. Your own domain (optional)
 
-Add it under the Worker's **Settings → Domains & Routes**. If the domain already points at your old server, delete that DNS record first. Then open `/setup` on the new address and press **Connect again**, so that the bot's buttons use it.
+Add it under the Worker's **Settings → Domains & Routes**. If the domain already points at your old server, delete that DNS record first. Then send `/setup` to the bot, open the link with the new address in place of the old one, and press **Connect again**, so that the bot's buttons use it.
 
 ### Restoring a backup later
 
@@ -79,7 +81,7 @@ As an admin, send the backup file to the bot, or reply to an old backup message 
 - The current data is sent to you as a backup first, so a restore can be undone.
 - Artists, albums, songs, users and settings change together or not at all. Ids stay the same, so shared links keep working.
 - Delivery statistics follow in the background. Cloudflare's free plan allows 100,000 database writes a day, so at most 20,000 statistics rows are copied per day; a long history takes a few days to show up fully in `/stats`.
-- Telegram lets bots download files up to 20 MB; upload bigger ones on `/setup`. The limit there is 32 MB uncompressed.
+- Telegram lets bots download files up to 20 MB; for bigger ones send `/setup` and upload them there. The limit there is 32 MB uncompressed.
 
 ### Good to know
 
