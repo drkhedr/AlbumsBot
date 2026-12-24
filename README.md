@@ -24,16 +24,70 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Arabic and English, detected automatically | ✅ `/language` to switch | ✅ ع / EN button, right-to-left layout |
 | Admin: edit the /start message (per language) | ✅ ✏️ Start message EN / AR | ✅ ⚙️ Settings |
 | Admin: database backup | ✅ automatic + `/backup` | ✅ "Send me a backup now" |
+| Admin: restore a backup (Cloudflare version) | ✅ send the file or `/restore` | on the `/setup` page |
 
 Notes:
 - Add as many artists as you like. While there is only one, the bot skips the artist list and shows that artist's albums straight away; once you add a second, users choose the artist first.
 - Songs are stored on Telegram's servers (the bot keeps each file's `file_id`), so delivery is instant and the server needs no media storage. A full album is sent as groups of up to 10 audio files.
 - **Protected content:** songs are sent with Telegram's content protection, so they can't be forwarded or saved (`PROTECT_CONTENT=0` turns this off). To share, users tap **🔗 Share**, which shares a link instead: `https://t.me/<your_bot>?start=song_12` sends that song when opened, `?start=album_3` opens the album and `?start=artist_1` opens the artist. Protection stops forwarding and saving inside Telegram; it can't stop someone recording their screen or sound.
 - **Languages:** every user sees the bot and the Mini App in Arabic or English, picked from their Telegram app language (Arabic for any `ar*` code, English otherwise). `/language` in the chat, or the ع / EN button next to the app's search bar, overrides it; choosing **Auto** goes back to detection. The choice is saved per user and shared by the chat and the app. The bot's command menu is translated too.
-- Everything lives in one SQLite file. A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
+- Everything lives in one SQLite file (or a D1 database on Cloudflare). A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
 - Statistics: total, new and active users, songs delivered (via chat vs. app), full-album requests, top songs, top albums, recent users, and downloads per day.
 
-## Stack
+## Two ways to run it
+
+| | Cloudflare Workers | Your own server |
+|---|---|---|
+| Needs | A free Cloudflare account | A Linux server and a domain |
+| Database | D1 | SQLite file |
+| Code | `src/` (TypeScript) | `albumsbot/` (Python) |
+| Set up | [Run on Cloudflare](#run-on-cloudflare-no-server) | [Deploy with one line](#2-deploy-with-one-line-ubuntudebian-server) |
+
+Both have the same features, share the Mini App in `webapp/`, and read each other's backup files, so you can move in either direction.
+
+## Run on Cloudflare (no server)
+
+Everything can be done from a phone, and it fits Cloudflare's free plan.
+
+### 1. Create the Worker
+
+1. In the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/workers-and-pages) open **Workers & Pages → Create application → GitHub** and pick this repository. Keep the name `albumsbot` and the suggested settings (no build command, deploy command `npx wrangler deploy`), then **Save and Deploy**. The database is created for you, and every later push to `main` updates the bot.
+2. In the Worker's **Settings → Variables and Secrets** add two **secrets**:
+   - `BOT_TOKEN`: the token from @BotFather. To keep existing songs, use the **same bot** as before: Telegram's file ids only work for the bot that received them.
+   - `ADMIN_IDS`: your Telegram user id (several: separate with commas).
+
+If the deploy fails with an authorization error about D1, give the build token **Account → D1 → Edit** (Worker **Settings → Build → API token**) and retry.
+
+### 2. Load your old data and start the bot
+
+Open `https://albumsbot.<your-subdomain>.workers.dev/setup` and enter the bot token.
+
+1. **Load an old backup** (skip for a new bot): send `/backup` to the running bot, save the `albums-backup-….db.gz` file it sends, and choose it on the page. You see what's inside before anything changes.
+2. **Start the bot on Cloudflare**: Telegram now sends messages to the Worker.
+3. **Stop the old server**: `sudo systemctl disable --now albumsbot`. If it keeps running it takes the bot back the next time it restarts.
+
+To go back, press **Disconnect** on the same page and start the old server again.
+
+### 3. Your own domain (optional)
+
+Add it under the Worker's **Settings → Domains & Routes**. If the domain already points at your old server, delete that DNS record first. Then open `/setup` on the new address and press **Connect again**, so that the bot's buttons use it.
+
+### Restoring a backup later
+
+As an admin, send the backup file to the bot, or reply to an old backup message with `/restore`. The bot shows what's in the file and asks before replacing anything. Good to know:
+
+- The current data is sent to you as a backup first, so a restore can be undone.
+- Artists, albums, songs, users and settings change together or not at all. Ids stay the same, so shared links keep working.
+- Delivery statistics follow in the background. Cloudflare's free plan allows 100,000 database writes a day, so at most 20,000 statistics rows are copied per day; a long history takes a few days to show up fully in `/stats`.
+- Telegram lets bots download files up to 20 MB; upload bigger ones on `/setup`. The limit there is 32 MB uncompressed.
+
+### Good to know
+
+- Settings such as `BACKUP_INTERVAL_HOURS`, `PROTECT_CONTENT`, `STORAGE_CHAT_ID`, `INIT_DATA_MAX_AGE` and `WEBAPP_URL` (see [Configuration](#configuration-env)) can be added as variables next to the secrets. The rate limits are in `wrangler.jsonc`.
+- Logs are in the dashboard under the Worker's **Logs** (observability).
+- Development: `npm install`, `npm test` (runs the built Worker in Cloudflare's local runtime against a fake Telegram), `npm run typecheck`, `npm run dev`.
+
+## Server version: stack
 
 Python 3.11+, [aiogram 3](https://docs.aiogram.dev/) for the bot, aiohttp for the Mini App and its API, SQLite for storage. The Mini App is plain HTML/CSS/JS (no build step) and follows the user's Telegram theme. Bot and web server run in a single process.
 
@@ -48,8 +102,9 @@ albumsbot/
   handlers/admin.py  admin chat flows
   web/server.py    Mini App API (user + admin) and static files
   web/auth.py      Telegram initData signature check
-webapp/            the Mini App (index.html, static/app.js, static/style.css)
+webapp/            the Mini App (index.html, static/app.js, static/style.css), used by both versions
 deploy.sh          one-line server installer
+src/               the Cloudflare version (Worker, D1, Durable Objects); wrangler.jsonc configures it
 ```
 
 ## 1. Create the bot
@@ -182,7 +237,7 @@ The Mini App's **Admin** tab has the same features plus editing titles, years, t
 
 ## Backups and restore
 
-Admins receive `albums-backup-<date>.db.gz` silently in their chat with the bot (an admin must have pressed Start once). To restore one:
+Admins receive `albums-backup-<date>.db.gz` silently in their chat with the bot (an admin must have pressed Start once). On Cloudflare, see [Restoring a backup later](#restoring-a-backup-later). To restore one on a server:
 
 ```bash
 sudo systemctl stop albumsbot

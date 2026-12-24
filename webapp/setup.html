@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>AlbumsBot setup</title>
+  <link rel="stylesheet" href="/app/static/style.css">
+</head>
+<body>
+  <main id="view">
+    <div class="row" style="justify-content:space-between"><h1 data-t="title"></h1>
+      <button id="lang" class="lang-btn" type="button"></button></div>
+    <p id="msg" class="sub" role="status" aria-live="polite"></p>
+
+    <form id="login" class="form">
+      <label><span data-t="token"></span><input id="token" type="password" autocomplete="off" required></label>
+      <button class="btn" data-t="continue"></button>
+    </form>
+
+    <div id="panel" hidden>
+      <div class="form"><div id="status"></div></div>
+      <h2 data-t="restore_title"></h2>
+      <div class="form">
+        <div data-t="restore_text"></div>
+        <label><span data-t="file"></span><input id="file" type="file"></label>
+        <div id="compare" hidden></div>
+        <button id="restore" class="btn" type="button" data-t="restore" hidden></button>
+      </div>
+      <h2 data-t="connect_title"></h2>
+      <div class="form">
+        <div data-t="connect_text"></div>
+        <button id="connect" class="btn" type="button" data-t="connect"></button>
+        <button id="disconnect" class="btn ghost" type="button" data-t="disconnect" hidden></button>
+      </div>
+    </div>
+  </main>
+  <script src="/app/static/setup.js"></script>
+</body>
+</html>

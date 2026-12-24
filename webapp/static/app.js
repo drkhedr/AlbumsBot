@@ -416,7 +416,9 @@
       for (const [i, f] of files.entries()) {
         prog.textContent = [...log, `⏳ ${i + 1}/${files.length}: ${f.name}`].join("\n");
         const fd = new FormData(); fd.append("album_id", albumId); fd.append("file", f, f.name);
-        try { const r = await api("/api/admin/songs", { method: "POST", body: fd }); log.push(`✅ ${r.title}`); }
+        // Also in the address: the Cloudflare version streams the body to Telegram without reading it.
+        const qs = new URLSearchParams({ album_id: albumId, filename: f.name });
+        try { const r = await api(`/api/admin/songs?${qs}`, { method: "POST", body: fd }); log.push(`✅ ${r.title}`); }
         catch (err) { log.push(`❌ ${f.name}: ${err.message}`); }
         prog.textContent = log.join("\n");
       }
