@@ -5,3 +5,7 @@ __pycache__/
 data/
 *.db
 .pytest_cache/
+node_modules/
+dist/
+.wrangler/
+.dev.vars

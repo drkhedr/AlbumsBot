@@ -1,0 +1,310 @@
+/** The Mini App's JSON API (listener and admin endpoints). */
+import { startKey, defaultStart, fillName, START_KEY, startTemplate } from "../bot/user.ts";
+import { isAdmin } from "../config.ts";
+import { type Ctx, withLang } from "../context.ts";
+import type { Album, Artist, Song } from "../db.ts";
+import { sendSongs } from "../delivery.ts";
+import { detect, isLang, LANGS } from "../i18n.ts";
+import { LAST_BACKUP_KEY } from "../maintenance.ts";
+import { type Message, TelegramError } from "../telegram.ts";
+import { AuthError, safeEqual, signPath, validateInitData, type WebUser } from "./auth.ts";
+import { HttpError, json } from "./http.ts";
+
+const MAX_UPLOAD = 50 * 1024 * 1024; // Bot API upload limit
+const MAX_PHOTO = 10 * 1024 * 1024; // Telegram's limit for photos
+const MAX_SONGS = 200;
+const MAX_JSON = 64 * 1024;
+
+interface Req { ctx: Ctx; user: WebUser; savedLang: string | null; admin: boolean; request: Request; url: URL; id: number }
+type Handler = (r: Req) => Promise<unknown>;
+
+/** Replace Telegram file ids with a signed cover link before a row goes to the browser. */
+async function publicRow(ctx: Ctx, row: Artist | Album, kind: "artist" | "album") {
+  const { photo_file_id, cover_file_id, ...rest } = row as Artist & Album;
+  const fileId = kind === "album" ? cover_file_id : photo_file_id;
+  const path = `/api/cover/${kind}/${row.id}`;
+  return { ...rest, cover_url: fileId ? `${path}?s=${await signPath(`${path}:${fileId}`, ctx.cfg.token)}` : null };
+}
+const publicRows = (ctx: Ctx, rows: (Artist | Album)[], kind: "artist" | "album") => Promise.all(rows.map((r) => publicRow(ctx, r, kind)));
+const pick = <R extends object, K extends keyof R>(row: R, keys: K[]) => Object.fromEntries(keys.map((k) => [k, row[k]]));
+
+// ---- request bodies ----------------------------------------------------------------------
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  const text = await request.text();
+  if (text.length > MAX_JSON) throw new HttpError(413, "Request too large");
+  let body: unknown;
+  try { body = JSON.parse(text); } catch { throw new HttpError(400, "Bad request"); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Bad request");
+  return body as Record<string, unknown>;
+}
+
+/** Fields of a form or JSON body, and the attached photo if there is one. */
+async function readForm(request: Request): Promise<{ fields: Record<string, string>; photo: File | null }> {
+  if (!request.headers.get("Content-Type")?.startsWith("multipart/form-data")) {
+    const body = await readJson(request);
+    return { fields: Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v ?? "").trim()])), photo: null };
+  }
+  const length = Number(request.headers.get("Content-Length") ?? NaN);
+  if (!(length <= MAX_PHOTO + MAX_JSON)) throw new HttpError(413, "The picture is too big (max 10 MB)");
+  const fields: Record<string, string> = {};
+  let photo: File | null = null;
+  for (const [k, v] of await request.formData()) {
+    if (typeof v === "string") fields[k] = v.trim();
+    else if ((v as File).size) photo = v as File;
+  }
+  return { fields, photo };
+}
+
+function int(raw: unknown, name: string): number;
+function int(raw: unknown, name: string, optional: true): number | null;
+function int(raw: unknown, name: string, optional = false): number | null {
+  if (optional && (raw === undefined || raw === null || raw === "")) return null;
+  const n = raw === "" || raw === null ? NaN : Number(raw);
+  if (!Number.isSafeInteger(n)) throw new HttpError(400, `${name} must be a number`);
+  return n;
+}
+
+function idList(raw: unknown, name: string): number[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_SONGS) throw new HttpError(400, `${name} must be a list of at most ${MAX_SONGS} ids`);
+  return raw.map((v) => int(v, name));
+}
+
+function required(value: string | undefined, message: string): string {
+  if (!value) throw new HttpError(400, message);
+  return value.slice(0, 200);
+}
+
+// ---- uploads to Telegram -------------------------------------------------------------------
+
+const storageChat = ({ ctx, user }: Req) => ctx.cfg.storageChatId ?? user.id;
+
+async function uploadPhoto(r: Req, photo: File | null, caption: string): Promise<string | null> {
+  if (!photo) return null;
+  const form = new FormData();
+  form.set("chat_id", String(storageChat(r)));
+  form.set("caption", caption);
+  form.set("photo", photo);
+  const msg = await r.ctx.tg.send<Message>("sendPhoto", { body: form });
+  return msg.photo!.at(-1)!.file_id;
+}
+
+/**
+ * Upload an audio file to Telegram, which stores it; we keep its file_id. The request body goes
+ * straight through to Telegram without being held in memory, so everything the Worker needs to
+ * know is in the query string: ?album_id=3&filename=Song.mp3 (the file is the form field "file").
+ */
+async function addSong(r: Req): Promise<unknown> {
+  const { ctx, url, request } = r;
+  const type = request.headers.get("Content-Type") ?? "";
+  const album = await ctx.db.getAlbum(int(url.searchParams.get("album_id"), "album_id"));
+  if (!album) throw new HttpError(400, "Album not found");
+  if (!type.startsWith("multipart/form-data") || !request.body) throw new HttpError(400, "Attach an audio file");
+  if (Number(request.headers.get("Content-Length") ?? 0) > MAX_UPLOAD + MAX_JSON) throw new HttpError(413, "The file is too big (max 50 MB)");
+  const filename = url.searchParams.get("filename") ?? "";
+  const title = (url.searchParams.get("title")?.trim() || filename.replace(/(?<=.)\.[^.]*$/, "") || "Untitled").slice(0, 200);
+  const msg = await ctx.tg.send<Message>("sendAudio", { body: request.body, headers: { "Content-Type": type } }, {
+    chat_id: String(storageChat(r)), audio: "attach://file", title, performer: album.artist_name.slice(0, 200),
+    caption: `💿 ${album.title} · saved to the library`,
+  });
+  const file = msg.audio ?? msg.document;
+  if (!file) throw new HttpError(400, "Telegram didn't recognise this as an audio file");
+  const song = await ctx.db.addSong(album.id, title, file);
+  return { id: song.id, title };
+}
+
+// ---- endpoints -------------------------------------------------------------------------------
+
+const routes: [method: string, path: RegExp, handler: Handler][] = [
+  ["GET", /^\/api\/me$/, async ({ ctx, user, admin, savedLang }) => (
+    { user, is_admin: admin, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
+  )],
+  // Shared with the bot's /language setting.
+  ["PUT", /^\/api\/me\/lang$/, async ({ ctx, user, request }) => {
+    const choice = (await readJson(request)).lang;
+    if (!isLang(choice) && choice !== "auto") throw new HttpError(400, "lang must be en, ar or auto");
+    const saved = choice === "auto" ? null : choice;
+    await ctx.db.setUserLang(user.id, saved);
+    return { lang: detect(user.language_code, saved), lang_choice: choice };
+  }],
+  ["GET", /^\/api\/songs\/(\d+)$/, async ({ ctx, id }) => {
+    const song = await ctx.db.getSong(id);
+    if (!song) throw new HttpError(404, "Song not found");
+    return pick(song, ["id", "title", "album_id", "album_title", "artist_name"]);
+  }],
+  ["GET", /^\/api\/artists$/, async ({ ctx }) => publicRows(ctx, await ctx.db.listArtists(), "artist")],
+  ["GET", /^\/api\/artists\/(\d+)$/, async ({ ctx, id }) => {
+    const artist = await ctx.db.getArtist(id);
+    if (!artist) throw new HttpError(404, "Artist not found");
+    return { ...(await publicRow(ctx, artist, "artist")), albums: await publicRows(ctx, await ctx.db.listAlbums(id), "album") };
+  }],
+  ["GET", /^\/api\/albums\/(\d+)$/, async ({ ctx, id }) => {
+    const album = await ctx.db.getAlbum(id);
+    if (!album) throw new HttpError(404, "Album not found");
+    const songs = (await ctx.db.listSongs(id)).map((s) => pick(s, ["id", "title", "track_no", "duration"]));
+    return { ...(await publicRow(ctx, album, "album")), songs };
+  }],
+  ["GET", /^\/api\/search$/, async ({ ctx, url }) => {
+    const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
+    if (q.length < 2) return { artists: [], albums: [], songs: [] };
+    const r = await ctx.db.search(q);
+    return {
+      artists: await publicRows(ctx, r.artists, "artist"),
+      albums: await publicRows(ctx, r.albums, "album"),
+      songs: r.songs.map((s) => pick(s, ["id", "title", "album_id", "album_title", "artist_name", "track_no"])),
+    };
+  }],
+  ["POST", /^\/api\/send$/, async ({ ctx, user, request }) => {
+    const body = await readJson(request);
+    const albumIds = idList(body.album_ids, "album_ids");
+    const songIds = idList(body.song_ids, "song_ids");
+    if (!(await ctx.env.SEND_LIMITER.limit({ key: String(user.id) })).success) throw new HttpError(429, ctx.t("err_send_rate"));
+    const songs: Song[] = albumIds.length ? await ctx.db.getAlbumSongs(albumIds) : [];
+    if (songIds.length) {
+      const have = new Set(songs.map((s) => s.id));
+      songs.push(...(await ctx.db.getSongs(songIds)).filter((s) => !have.has(s.id)));
+    }
+    if (!songs.length) throw new HttpError(400, "Nothing to send");
+    if (songs.length > MAX_SONGS) throw new HttpError(400, `Too many songs at once (max ${MAX_SONGS})`);
+    return { sent: await sendSongs(ctx, user.id, songs, "webapp", albumIds.length ? "album" : "song") };
+  }],
+
+  // ---- admin ----
+  ["GET", /^\/api\/admin\/stats$/, ({ ctx }) => ctx.db.stats()],
+  ["GET", /^\/api\/admin\/settings$/, async ({ ctx }) => {
+    const last = await ctx.db.getSetting(LAST_BACKUP_KEY);
+    return {
+      start_messages: Object.fromEntries(await Promise.all(LANGS.map(async (l) => [l, (await startTemplate(ctx.db, l)).text]))),
+      default_start_messages: Object.fromEntries(LANGS.map((l) => [l, defaultStart(l)])),
+      backup_interval_hours: ctx.cfg.backupIntervalHours,
+      last_backup_at: last ? Number(last) : null,
+    };
+  }],
+  // The new text is first sent to the admin as a preview, so Telegram validates the HTML.
+  ["PUT", /^\/api\/admin\/settings$/, async ({ ctx, user, request }) => {
+    const body = await readJson(request);
+    const lang = body.lang ?? "en";
+    if (!isLang(lang)) throw new HttpError(400, "lang must be en or ar");
+    const text = String(body.start_message ?? "").trim();
+    if (!text || text === defaultStart(lang)) {
+      await ctx.db.setSetting(startKey(lang), null);
+      await ctx.db.setSetting(START_KEY, null);
+      return { ok: true, reset: true };
+    }
+    if (text.length > 3500) throw new HttpError(400, "The message is too long (max 3500 characters)");
+    try {
+      await ctx.tg.message(user.id, `✏️ New start message preview:\n\n${fillName(text, user.first_name, lang)}`, undefined, { disable_notification: true });
+    } catch (e) {
+      if (!(e instanceof TelegramError)) throw e;
+      // 403: the admin never pressed Start, so there's no preview; save anyway.
+      if (e.code !== 403) throw new HttpError(400, `Telegram can't display this message: ${e.message}. Check the HTML tags.`);
+    }
+    await ctx.db.setSetting(startKey(lang), text);
+    return { ok: true };
+  }],
+  ["POST", /^\/api\/admin\/backup$/, async ({ ctx, user }) => {
+    if (!(await ctx.env.MAINTENANCE.get(ctx.env.MAINTENANCE.idFromName("main")).backup([user.id]))) throw new HttpError(403, ctx.t("err_start_bot"));
+    return { ok: true };
+  }],
+  ["POST", /^\/api\/admin\/artists$/, async (r) => {
+    const { fields, photo } = await readForm(r.request);
+    const name = required(fields.name, "Name is required");
+    return { id: await r.ctx.db.addArtist(name, fields.bio || null, await uploadPhoto(r, photo, `🎤 ${name}`)) };
+  }],
+  ["PATCH", /^\/api\/admin\/artists\/(\d+)$/, async (r) => {
+    const { fields, photo } = await readForm(r.request);
+    const changes: Record<string, unknown> = {};
+    if ("name" in fields) changes.name = required(fields.name, "Name is required");
+    if ("bio" in fields) changes.bio = fields.bio || null;
+    if (photo) changes.photo_file_id = await uploadPhoto(r, photo, `🎤 ${fields.name ?? ""}`);
+    await r.ctx.db.update("artists", r.id, changes);
+    return { ok: true };
+  }],
+  ["DELETE", /^\/api\/admin\/artists\/(\d+)$/, async ({ ctx, id }) => { await ctx.db.remove("artists", id); return { ok: true }; }],
+  ["POST", /^\/api\/admin\/albums$/, async (r) => {
+    const { fields, photo } = await readForm(r.request);
+    const artistId = int(fields.artist_id, "artist_id");
+    const year = int(fields.year, "year", true);
+    const title = required(fields.title, "A title and an existing artist are required");
+    if (!(await r.ctx.db.getArtist(artistId))) throw new HttpError(400, "A title and an existing artist are required");
+    return { id: await r.ctx.db.addAlbum(artistId, title, year, await uploadPhoto(r, photo, `💿 ${title}`)) };
+  }],
+  ["PATCH", /^\/api\/admin\/albums\/(\d+)$/, async (r) => {
+    const { fields, photo } = await readForm(r.request);
+    const changes: Record<string, unknown> = {};
+    if ("title" in fields) changes.title = required(fields.title, "A title is required");
+    if ("year" in fields) changes.year = int(fields.year, "year", true);
+    if (photo) changes.cover_file_id = await uploadPhoto(r, photo, `💿 ${fields.title ?? ""}`);
+    await r.ctx.db.update("albums", r.id, changes);
+    return { ok: true };
+  }],
+  ["DELETE", /^\/api\/admin\/albums\/(\d+)$/, async ({ ctx, id }) => { await ctx.db.remove("albums", id); return { ok: true }; }],
+  ["POST", /^\/api\/admin\/songs$/, addSong],
+  ["PATCH", /^\/api\/admin\/songs\/(\d+)$/, async ({ ctx, id, request }) => {
+    const { fields } = await readForm(request);
+    const changes: Record<string, unknown> = {};
+    if ("title" in fields) changes.title = required(fields.title, "A title is required");
+    if ("track_no" in fields) changes.track_no = int(fields.track_no, "track_no");
+    await ctx.db.update("songs", id, changes);
+    return { ok: true };
+  }],
+  ["DELETE", /^\/api\/admin\/songs\/(\d+)$/, async ({ ctx, id }) => { await ctx.db.remove("songs", id); return { ok: true }; }],
+];
+
+async function cover(ctx: Ctx, request: Request, url: URL, exec: ExecutionContext): Promise<Response> {
+  const [, kind, rawId] = /^\/api\/cover\/(album|artist)\/(\d+)$/.exec(url.pathname) ?? [];
+  const id = Number(rawId);
+  const fileId = kind === "album" ? (await ctx.db.getAlbum(id))?.cover_file_id : kind && (await ctx.db.getArtist(id))?.photo_file_id;
+  if (!fileId || !safeEqual(url.searchParams.get("s") ?? "", await signPath(`/api/cover/${kind}/${id}:${fileId}`, ctx.cfg.token))) {
+    throw new HttpError(404, "Not found");
+  }
+  const cache = caches.default;
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  let file: Response;
+  try {
+    file = await ctx.tg.download(fileId);
+  } catch (e) {
+    if (e instanceof TelegramError) throw new HttpError(404, "Not found");
+    throw e;
+  }
+  const res = new Response(file.body, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=604800, immutable" } });
+  exec.waitUntil(cache.put(request, res.clone()));
+  return res;
+}
+
+export async function handleApi(base: Ctx, request: Request, url: URL, exec: ExecutionContext): Promise<Response> {
+  const path = url.pathname;
+  if (request.method === "GET" && path.startsWith("/api/cover/")) return cover(base, request, url, exec);
+  // No login needed: lets the page link to the bot when it's opened outside Telegram.
+  if (request.method === "GET" && path === "/api/public/bot") return json({ bot_username: base.botName });
+
+  let user: WebUser;
+  try {
+    user = await validateInitData(request.headers.get("X-Telegram-Init-Data") ?? "", base.cfg.token, base.cfg.initDataMaxAge);
+  } catch (e) {
+    if (!(e instanceof AuthError)) throw e;
+    throw e.expired ? new HttpError(401, "Your session has expired. Close the app and open it again from the bot.", "expired")
+      : new HttpError(401, "Unauthorized. Open this app from the Telegram bot.", "unauthorized");
+  }
+  if (!(await base.env.API_LIMITER.limit({ key: String(user.id) })).success) throw new HttpError(429, "Too many requests. Please slow down.");
+  const admin = isAdmin(base.cfg, user.id);
+  if (path.startsWith("/api/admin/") && !admin) throw new HttpError(403, "Admins only");
+  if (!admin && Number(request.headers.get("Content-Length") ?? 0) > MAX_JSON) throw new HttpError(413, "Request too large");
+
+  const saved = await base.db.touchUser(user);
+  const ctx = withLang(base, detect(user.language_code, saved));
+  for (const [method, pattern, handler] of routes) {
+    const m = method === request.method && pattern.exec(path);
+    if (!m) continue;
+    try {
+      return json(await handler({ ctx, user, savedLang: saved, admin, request, url, id: Number(m[1]) }));
+    } catch (e) {
+      if (!(e instanceof TelegramError)) throw e;
+      if (e.code === 403) throw new HttpError(403, ctx.t("err_start_bot"));
+      throw new HttpError(502, `Telegram error: ${e.message}`);
+    }
+  }
+  throw new HttpError(404, "Not found");
+}

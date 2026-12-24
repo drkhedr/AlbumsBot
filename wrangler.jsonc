@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "albumsbot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Keep variables set in the Cloudflare dashboard (ADMIN_IDS, BACKUP_INTERVAL_HOURS…) when deploying.
+  "keep_vars": true,
+  "observability": { "enabled": true },
+  // The Mini App. The Worker runs first so every page gets the security headers.
+  "assets": { "directory": "./webapp", "binding": "ASSETS", "run_worker_first": true },
+  // No database_id: the first deploy creates the database, later deploys keep using it.
+  "d1_databases": [{ "binding": "DB", "database_name": "albumsbot" }],
+  // Long jobs (big albums, backups, restores) run here because they need more CPU time and
+  // wall time than a normal request gets.
+  "durable_objects": {
+    "bindings": [
+      { "name": "DELIVERY", "class_name": "Delivery" },
+      { "name": "MAINTENANCE", "class_name": "Maintenance" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Delivery", "Maintenance"] }],
+  // Per user: API requests per minute, and song-sending requests per minute.
+  "ratelimits": [
+    { "name": "API_LIMITER", "namespace_id": "4101", "simple": { "limit": 120, "period": 60 } },
+    { "name": "SEND_LIMITER", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
+  ],
+  // Hourly check; a backup is sent when BACKUP_INTERVAL_HOURS have passed since the last one.
+  "triggers": { "crons": ["7 * * * *"] }
+}
