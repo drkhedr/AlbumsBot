@@ -26,6 +26,7 @@
     { "name": "API_LIMITER", "namespace_id": "4101", "simple": { "limit": 120, "period": 60 } },
     { "name": "SEND_LIMITER", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
   ],
-  // Hourly check; a backup is sent when BACKUP_INTERVAL_HOURS have passed since the last one.
-  "triggers": { "crons": ["7 * * * *"] }
+  // Every 10 minutes: take the bot back if another copy took it, and send a backup when
+  // BACKUP_INTERVAL_HOURS have passed since the last one.
+  "triggers": { "crons": ["*/10 * * * *"] }
 }

@@ -18,6 +18,7 @@ export async function startBot(vars = {}) {
   const files = {}; // file_id → bytes for getFile downloads
   const fail = []; // [(call) => ({status, body}) | undefined]
   let webhook = "";
+  let menu = { type: "commands" };
   let next = 1;
 
   async function telegram(request) {
@@ -47,6 +48,8 @@ export async function startBot(vars = {}) {
       getFile: () => ({ file_path: `documents/${encodeURIComponent(call.file_id)}` }),
       setWebhook: () => { webhook = call.url; return true; },
       deleteWebhook: () => { webhook = ""; return true; },
+      setChatMenuButton: () => { menu = call.menu_button; return true; },
+      getChatMenuButton: () => menu,
       getWebhookInfo: () => ({ url: webhook, pending_update_count: 0 }),
       sendAudio: () => ({ ...message, audio: { file_id: `aud${n}`, file_unique_id: `u${n}`, duration: 180 } }),
       sendPhoto: () => ({ ...message, photo: [{ file_id: "small" }, { file_id: `pho${n}` }] }),
@@ -70,6 +73,10 @@ export async function startBot(vars = {}) {
 
   const bot = {
     mf, calls, files, fail,
+    menu: () => menu,
+    setMenu(text, url) { menu = { type: "web_app", text, web_app: { url } }; },
+    /** What the server version does whenever it starts. */
+    oldServerStarts() { menu = { type: "web_app", web_app: { url: "https://old.example/app/" } }; webhook = ""; },
     of: (method) => calls.filter((c) => c.method === method),
     last: (method) => calls.filter((c) => c.method === method).at(-1),
     texts: () => calls.filter((c) => c.method === "sendMessage").map((c) => c.text),

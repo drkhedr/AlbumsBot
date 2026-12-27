@@ -3,7 +3,7 @@ import { handleUpdate } from "./bot/dispatch.ts";
 import { type Env, loadConfig } from "./config.ts";
 import { makeContext } from "./context.ts";
 import { LAST_BACKUP_KEY } from "./maintenance.ts";
-import { CONNECTED, handleSetup, requireSetupOpen, WEBHOOK_PATH } from "./setup.ts";
+import { CONNECTED, handleSetup, keepConnected, rememberOrigin, requireSetupOpen, WEBHOOK_PATH } from "./setup.ts";
 import type { Update } from "./telegram.ts";
 import { TelegramError } from "./telegram.ts";
 import { safeEqual, webhookSecret } from "./web/auth.ts";
@@ -22,7 +22,9 @@ async function route(request: Request, env: Env, exec: ExecutionContext, url: UR
     const sent = request.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
     if (!token || !safeEqual(sent, await webhookSecret(token))) throw new HttpError(403, "Forbidden");
     // Answer only when done: Telegram then delivers a chat's messages one by one, which keeps songs in order.
-    await handleUpdate(await makeContext(env, url.origin), await request.json<Update>());
+    const ctx = await makeContext(env, url.origin);
+    await rememberOrigin(ctx, url.origin);
+    await handleUpdate(ctx, await request.json<Update>());
     return json({ ok: true });
   }
   if (path.startsWith("/api/")) return handleApi(await makeContext(env, url.origin), request, url, exec);
@@ -60,14 +62,16 @@ export default {
     return secured(res, url.pathname);
   },
 
-  /** Send the regular backup when it's due. Only while the bot runs here, so a bot that still runs
+  /** Keep the bot connected here, and send the regular backup when it's due. Only while the bot runs here, so a bot that still runs
       on the old server doesn't send its admins two sets of backups. */
   async scheduled(_event, env): Promise<void> {
     const ctx = await makeContext(env);
+    if (!ctx.cfg.token || !(await ctx.db.getState(CONNECTED))) return;
+    await keepConnected(ctx).catch((e) => console.error("connection check failed", e));
     const interval = ctx.cfg.backupIntervalHours * 3600;
-    if (interval <= 0 || !ctx.cfg.adminIds.length || !(await ctx.db.getState(CONNECTED))) return;
+    if (interval <= 0 || !ctx.cfg.adminIds.length) return;
     const last = Number((await ctx.db.getSetting(LAST_BACKUP_KEY)) ?? 0);
-    // Half an hour of slack, so an hourly check doesn't push a daily backup an hour later each day.
+    // Half an hour of slack, so the regular check doesn't push a daily backup later each day.
     if (Date.now() / 1000 < last + interval - 1800) return;
     await env.MAINTENANCE.get(env.MAINTENANCE.idFromName("main")).backup(ctx.cfg.adminIds);
   },

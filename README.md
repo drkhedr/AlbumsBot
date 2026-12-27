@@ -64,9 +64,9 @@ Open `https://albumsbot.<your-subdomain>.workers.dev/setup` and enter the bot to
 
 1. **Load an old backup** (skip for a new bot): send `/backup` to the running bot, save the `albums-backup-….db.gz` file it sends, and choose it on the page. You see what's inside before anything changes.
 2. **Start the bot on Cloudflare**: Telegram now sends messages to the Worker.
-3. **Stop the old server**: `sudo systemctl disable --now albumsbot`. If it keeps running it takes the bot back the next time it restarts.
+3. **Stop the old server**: `sudo systemctl disable --now albumsbot`. If it starts again later (for example after a reboot) it takes the bot and the app button back; the Worker checks every 10 minutes, connects the bot again and tells the admins.
 
-To go back, press **Disconnect** on the same page and start the old server again.
+To go back, press **Disconnect** on the same page first, then start the old server again.
 
 **Who can use `/setup`:** every action needs the bot token, so a stranger who finds the page can't see or change anything. Once the bot runs on Cloudflare the page is closed too, and answers "Not found". To open it again, send `/setup` to the bot as an admin: you get a link that works for 15 minutes (the token is still needed). If the bot can't answer, add the variable `SETUP_OPEN` = `1` in the Cloudflare dashboard, and remove it afterwards.
 
@@ -85,7 +85,7 @@ As an admin, send the backup file to the bot, or reply to an old backup message 
 
 ### Good to know
 
-- Settings such as `BACKUP_INTERVAL_HOURS`, `PROTECT_CONTENT`, `STORAGE_CHAT_ID`, `INIT_DATA_MAX_AGE` and `WEBAPP_URL` (see [Configuration](#configuration-env)) can be added as variables next to the secrets. The rate limits are in `wrangler.jsonc`.
+- Settings such as `BACKUP_INTERVAL_HOURS`, `PROTECT_CONTENT`, `STORAGE_CHAT_ID` and `INIT_DATA_MAX_AGE` (see [Configuration](#configuration-env)) can be added as variables next to the secrets. `WEBAPP_URL` isn't used here: the Worker sets the bot's menu button (**الالبومات**) to its own address by itself, and corrects it within 10 minutes if anything changes it, including @BotFather. The rate limits are in `wrangler.jsonc`.
 - Logs are in the dashboard under the Worker's **Logs** (observability).
 - Development: `npm install`, `npm test` (runs the built Worker in Cloudflare's local runtime against a fake Telegram), `npm run typecheck`, `npm run dev`.
 
