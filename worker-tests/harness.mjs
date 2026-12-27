@@ -73,6 +73,8 @@ export async function startBot(vars = {}) {
 
   const bot = {
     mf, calls, files, fail,
+    menu: () => menu,
+    setMenu(text, url) { menu = { type: "web_app", text, web_app: { url } }; },
     /** What the server version does whenever it starts. */
     oldServerStarts() { menu = { type: "web_app", web_app: { url: "https://old.example/app/" } }; webhook = ""; },
     of: (method) => calls.filter((c) => c.method === method),
