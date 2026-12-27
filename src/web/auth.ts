@@ -11,9 +11,9 @@ export class AuthError extends Error {
   constructor(message: string, readonly expired = false) { super(message); }
 }
 
+const hmacKey = (key: Bytes) => crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
 async function hmac(key: Bytes, data: string): Promise<Bytes> {
-  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return new Uint8Array(await crypto.subtle.sign("HMAC", k, encoder.encode(data)));
+  return new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(key), encoder.encode(data)));
 }
 const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 const derivedKey = async (label: string, token: string): Promise<Bytes> =>
@@ -54,10 +54,13 @@ export async function validateInitData(initData: string, token: string, maxAge: 
   return user!;
 }
 
-/** Short tag for a public cover link, so covers can't be enumerated. */
-export async function signPath(path: string, token: string): Promise<string> {
-  return hex(await hmac(await derivedKey("albumsbot-url:", token), path)).slice(0, 20);
+/** Makes the short tags that prove a link was made here. Prepares the key once, for signing many links. */
+export async function pathSigner(token: string): Promise<(path: string) => Promise<string>> {
+  const key = await hmacKey(await derivedKey("albumsbot-url:", token));
+  return async (path) => hex(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(path)))).slice(0, 20);
 }
+/** Short tag for a public cover link, so covers can't be enumerated. */
+export const signPath = async (path: string, token: string): Promise<string> => (await pathSigner(token))(path);
 
 const SETUP_KEY_SECONDS = 15 * 60;
 /** Opens the /setup page for 15 minutes; only the bot can make one. */

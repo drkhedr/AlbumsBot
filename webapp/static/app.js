@@ -1,16 +1,17 @@
-/* AlbumsBot Mini App: browse artists → albums → songs, pick songs/albums and have the bot send them.
+/* AlbumsBot Mini App: browse artists → albums → songs, play them, pick songs/albums and have the bot send them.
    Admins also get an Admin tab (statistics + add/edit/delete artists, albums and songs). */
 (() => {
   "use strict";
   const tg = window.Telegram?.WebApp;
   const { T } = window.I18N;
+  const { Player } = window;
   const $ = (sel, root = document) => root.querySelector(sel);
   const view = $("#view");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   const state = {
-    me: null, isAdmin: false, botUsername: null, focusSong: null, tab: "library",
+    me: null, isAdmin: false, canPlay: false, botUsername: null, focusSong: null, tab: "library",
     stack: [],             // navigation history of {name, params}
     selSongs: new Set(),   // selected song ids (album view)
     selAlbums: new Set(),  // selected album ids (artist view)
@@ -63,9 +64,9 @@
 
   // ---- UI helpers ----------------------------------------------------------------
   let toastTimer;
-  function toast(msg) {
+  function toast(msg, stay = false) {
     const t = $("#toast"); t.textContent = msg; t.hidden = false;
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 2600);
+    clearTimeout(toastTimer); if (!stay) toastTimer = setTimeout(() => (t.hidden = true), 2600);
   }
   const haptic = (t = "light") => tg?.HapticFeedback?.impactOccurred?.(t);
   const notify = (t) => tg?.HapticFeedback?.notificationOccurred?.(t);
@@ -85,12 +86,14 @@
     });
   }
 
-  // Generic modal form. fields: [{name, label, value, type}] → resolves with FormData or null.
-  function modalForm(title, fields, okText = "Save") {
+  // Generic modal form. fields: [{name, label, value, type}] or [{name, label, value, options: [[value, text]]}] → resolves with FormData or null.
+  function modalForm(title, fields, okText = "Save", note = "") {
     return new Promise((resolve) => {
       $("#modal-title").textContent = title;
       $("#modal-ok").textContent = okText;
-      $("#modal-body").innerHTML = fields.map((f) => `<label>${esc(f.label)}
+      $("#modal-body").innerHTML = (note ? `<p class="sub">${esc(note)}</p>` : "") + fields.map((f) => f.options ? `<label>${esc(f.label)}
+        <select name="${f.name}">${f.options.map(([v, text]) => `<option value="${esc(v)}" ${v === f.value ? "selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`
+        : `<label>${esc(f.label)}
         <input name="${f.name}" type="${f.type || "text"}" value="${esc(f.value ?? "")}" ${f.accept ? `accept="${f.accept}"` : ""}></label>`).join("");
       const modal = $("#modal"); modal.hidden = false;
       const form = $("#modal-form");
@@ -162,7 +165,62 @@
     const top = state.stack[state.stack.length - 1];
     const fn = { home: renderHome, artist: renderArtist, album: renderAlbum, search: renderSearch }[top.name];
     try { await fn(top.params, keepData); } catch (e) { if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
+    Player.refresh();
     window.scrollTo(0, 0);
+  }
+
+  // ---- Playing songs ---------------------------------------------------------------------
+  // play_url is missing when the API can't stream (the server version): then there's no button.
+  const playButton = (s, fallback = "") => (s.play_url ? `<button class="play" data-play="${s.id}"></button>` : fallback);
+  Player.init({
+    async problem(code, s, tapped) {
+      if (code === "expired") return toast(T("reopen"));
+      if (code !== "too_big" && code !== "format") return toast(T(code === "gone" ? "song_gone" : "play_failed"));
+      if (!tapped) return toast(T("play_skipped", { title: s.title }));
+      if (await confirmBox(T(code === "too_big" ? "play_too_big" : "play_format"))) sendSongs({ song_ids: [s.id] });
+    },
+  });
+
+  // Telegram doesn't let bots download files over 20 MB. Those are also stored in pieces the bot can download.
+  const BIG = 20 * 1024 * 1024;
+  const PIECE = 19 * 1024 * 1024;
+  async function uploadPieces(songId, file) {
+    const parts = [];
+    for (let at = 0; at < file.size; at += PIECE) {
+      const fd = new FormData();
+      fd.append("file", file.slice(at, at + PIECE), `${songId}-${parts.length + 1}.bin`);
+      parts.push((await api("/api/admin/pieces", { method: "POST", body: fd })).part);
+    }
+    await api(`/api/admin/songs/${songId}/pieces`, { method: "PUT", body: { ext: file.name.split(".").pop(), parts } });
+  }
+
+  // "02 - Song name.flac" and "Song name" are the same song.
+  const plainName = (s) => s.normalize("NFKC").toLowerCase().replace(/\.[a-z0-9]{2,4}$/, "").replace(/^\d+\s*[-._)]*\s*/, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+  /** Admin: pick the original files of songs that are over 20 MB, check which is which, and store them in pieces. */
+  function addLargeSongs(al) {
+    const input = document.createElement("input");
+    input.type = "file"; input.multiple = true; input.accept = "audio/*,.flac";
+    input.onchange = async () => {
+      const files = [...input.files].filter((f) => f.size > BIG).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      if (!files.length) return toast(T("large_none"));
+      const options = [["", T("large_skip")], ...al.songs.map((s) => [s.id, `${s.track_no}. ${s.title}`])];
+      const match = (f) => {
+        const same = al.songs.filter((s) => plainName(s.title) === plainName(f.name));
+        return same.length === 1 ? same[0].id : "";
+      };
+      const fd = await modalForm(T("large_title"), files.map((f, i) => ({ name: `f${i}`, label: f.name, value: match(f), options })), T("upload"), T("large_help"));
+      if (!fd) return;
+      const jobs = files.map((file, i) => ({ file, id: +fd.get(`f${i}`) })).filter((j) => j.id);
+      const failed = [];
+      for (const [i, { file, id }] of jobs.entries()) {
+        toast(T("large_progress", { i: i + 1, n: jobs.length, name: file.name }), true);
+        try { await uploadPieces(id, file); } catch (e) { if (e.session) return; failed.push(`${file.name}: ${e.message}`); }
+      }
+      if (jobs.length) { notify(failed.length ? "error" : "success"); toast([T("large_done", { ok: jobs.length - failed.length, n: jobs.length }), ...failed].join("\n")); }
+    };
+    input.click();
   }
 
   // ---- Library views -------------------------------------------------------------------
@@ -229,8 +287,8 @@
         <div class="list">${al.songs.map((s) => `
           <div class="item${state.focusSong === s.id ? " focus" : ""}" data-id="${s.id}">
             <div class="box ${sel.has(s.id) ? "on" : ""}">${sel.has(s.id) ? "✓" : ""}</div>
-            <div class="no">${s.track_no}</div>
-            <div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${fmtDur(s.duration)}</div></div>
+            ${playButton(s, `<div class="no">${s.track_no}</div>`)}
+            <div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${s.play_url ? [s.track_no, fmtDur(s.duration)].filter(Boolean).join(" · ") : fmtDur(s.duration)}</div></div>
             ${admin ? `<button class="icon" data-edit="${s.id}" aria-label="${T("edit")}">✏️</button>` : ""}
             ${state.botUsername ? `<button class="icon" data-share="${s.id}" aria-label="${T("share_song")}">🔗</button>` : ""}
             <button class="icon" data-get="${s.id}" aria-label="${T("get_song")}">⬇️</button>
@@ -238,6 +296,7 @@
         : `<div class="empty">${T("no_songs")}</div>`}
       ${admin ? `<div class="row" style="margin-top:14px">
           <button class="btn ghost" id="adm-add">${T("add_songs")}</button>
+          ${state.canPlay && al.songs.length ? `<button class="btn ghost" id="adm-large">${T("large_songs")}</button>` : ""}
           <button class="btn ghost" id="adm-edit">${T("edit_album")}</button>
           <button class="btn danger" id="adm-del">${T("delete_album")}</button></div>` : ""}`;
 
@@ -253,6 +312,10 @@
     });
     view.querySelectorAll(".item").forEach((row) => (row.onclick = async (e) => {
       const sid = +row.dataset.id;
+      if (e.target.closest("[data-play]")) {
+        haptic();
+        return Player.tap(al.songs.map((s) => ({ ...s, artist: al.artist_name, album: al.title, cover: al.cover_url })), sid);
+      }
       if (e.target.closest("[data-get]")) { haptic("medium"); return sendSongs({ song_ids: [sid] }); }
       if (e.target.closest("[data-share]")) {
         const song = al.songs.find((x) => x.id === sid);
@@ -263,6 +326,7 @@
     }));
     if (admin) {
       $("#adm-add").onclick = () => { state.tab = "admin"; adminState.section = "songs"; adminState.albumId = al.id; adminState.artistId = al.artist_id; syncTabs(); render(); };
+      $("#adm-large")?.addEventListener("click", () => addLargeSongs(al));
       $("#adm-edit").onclick = () => editAlbum(al);
       $("#adm-del").onclick = async () => {
         if (!(await confirmBox(T("confirm_delete_album", { title: al.title })))) return;
@@ -280,10 +344,14 @@
     const total = r.artists.length + r.albums.length + r.songs.length;
     view.innerHTML = total ? section(T("search_artists"), r.artists, (a) => `<div class="item" data-go="artist" data-id="${a.id}">🎤<div class="grow">${esc(a.name)}</div></div>`)
       + section(T("search_albums"), r.albums, (a) => `<div class="item" data-go="album" data-id="${a.id}">💿<div class="grow"><div class="name">${esc(a.title)}</div><div class="hint">${esc(a.artist_name)}</div></div></div>`)
-      + section(T("search_songs"), r.songs, (s) => `<div class="item" data-song="${s.id}">🎵<div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${esc(s.artist_name)} · ${esc(s.album_title)}</div></div><button class="icon" aria-label="${T("get_song")}">⬇️</button></div>`)
+      + section(T("search_songs"), r.songs, (s) => `<div class="item" data-song="${s.id}">${playButton(s, "🎵")}<div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${esc(s.artist_name)} · ${esc(s.album_title)}</div></div><button class="icon" aria-label="${T("get_song")}">⬇️</button></div>`)
       : `<div class="empty">${T("nothing_found", { q: esc(q) })}</div>`;
     view.querySelectorAll("[data-go]").forEach((el) => (el.onclick = () => go(el.dataset.go, { id: +el.dataset.id })));
-    view.querySelectorAll("[data-song]").forEach((el) => (el.onclick = () => sendSongs({ song_ids: [+el.dataset.song] })));
+    view.querySelectorAll("[data-song]").forEach((el) => (el.onclick = (e) => {
+      if (!e.target.closest("[data-play]")) return sendSongs({ song_ids: [+el.dataset.song] });
+      haptic();
+      Player.tap(r.songs.map((s) => ({ ...s, artist: s.artist_name, album: s.album_title })), +el.dataset.song);
+    }));
   }
 
   // ---- Admin ----------------------------------------------------------------------------
@@ -418,7 +486,12 @@
         const fd = new FormData(); fd.append("album_id", albumId); fd.append("file", f, f.name);
         // Also in the address: the Cloudflare version streams the body to Telegram without reading it.
         const qs = new URLSearchParams({ album_id: albumId, filename: f.name });
-        try { const r = await api(`/api/admin/songs?${qs}`, { method: "POST", body: fd }); log.push(`✅ ${r.title}`); }
+        try { const r = await api(`/api/admin/songs?${qs}`, { method: "POST", body: fd });
+          let note = "";
+          if (state.canPlay && f.size > BIG) {
+            try { await uploadPieces(r.id, f); } catch (err) { if (err.session) throw err; note = ` (${T("large_failed")})`; }
+          }
+          log.push(`✅ ${r.title}${note}`); }
         catch (err) { log.push(`❌ ${f.name}: ${err.message}`); }
         prog.textContent = log.join("\n");
       }
@@ -492,6 +565,7 @@
     $("#modal-cancel").textContent = T("cancel");
     $("#lang-btn").textContent = I18N.lang === "ar" ? "EN" : "ع";
     $("#lang-btn").title = T("language");
+    Player.refresh();
   }
   $("#lang-btn").addEventListener("click", async () => {
     const next = I18N.lang === "ar" ? "en" : "ar";
@@ -524,7 +598,7 @@
     tg?.BackButton?.onClick(back);
     try {
       const me = await api("/api/me");
-      state.me = me.user; state.isAdmin = me.is_admin; state.botUsername = me.bot_username;
+      state.me = me.user; state.isAdmin = me.is_admin; state.canPlay = !!me.can_play; state.botUsername = me.bot_username;
       if (me.lang) { I18N.set(me.lang); applyStaticTexts(); }
     } catch (e) {
       if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`;
