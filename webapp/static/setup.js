@@ -6,6 +6,7 @@
       title: "🛠 Bot setup", token: "Bot token (from @BotFather)", continue: "Continue",
       bot: "Bot", admins: "Admins", state: "Status", library: "Library here",
       on: "✅ Running on Cloudflare", off: "⚪️ Not connected yet: the bot still runs wherever it ran before", other: "⚪️ Connected to {host}",
+      app: "App address here", menu: "Menu button opens", menu_wrong: "⚠️ {url} (not this one: press the connect button below)", none: "nothing yet",
       last_error: "Last error from Telegram: {e}",
       counts: "{artists} artists · {albums} albums · {songs} songs · {users} users · {downloads} songs delivered",
       restore_title: "1. Load an old backup",
@@ -31,6 +32,7 @@
       title: "🛠 إعداد البوت", token: "رمز البوت (من ‎@BotFather)", continue: "متابعة",
       bot: "البوت", admins: "المشرفون", state: "الحالة", library: "المكتبة هنا",
       on: "✅ يعمل على Cloudflare", off: "⚪️ غير متصل بعد: ما زال البوت يعمل في مكانه السابق", other: "⚪️ متصل بـ {host}",
+      app: "عنوان التطبيق هنا", menu: "زر القائمة يفتح", menu_wrong: "⚠️ {url} (ليس هذا العنوان: اضغط زر الاتصال بالأسفل)", none: "لا شيء بعد",
       last_error: "آخر خطأ من تيليجرام: {e}",
       counts: "{artists} فنان · {albums} ألبوم · {songs} أغنية · {users} مستخدم · {downloads} أغنية مُرسلة",
       restore_title: "1. تحميل نسخة احتياطية قديمة",
@@ -73,6 +75,7 @@
     if (!status) return;
     lines($("status"), [[T("bot"), `@${status.bot}`], [T("admins"), String(status.admins)],
       [T("state"), status.connected ? T("on") : status.other_webhook ? T("other", { host: status.other_webhook }) : T("off")],
+      [T("app"), status.app], [T("menu"), !status.menu ? T("none") : status.connected && status.menu !== status.app ? T("menu_wrong", { url: status.menu }) : status.menu],
       status.last_error && ["", T("last_error", { e: status.last_error })], [T("library"), T("counts", status.counts)]]);
     $("connect").textContent = T(status.connected ? "reconnect" : "connect");
     $("disconnect").hidden = !status.connected;
