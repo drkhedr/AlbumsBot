@@ -71,6 +71,7 @@ test("replying /restore to an old backup message works, and cancelling changes n
 test("existing data is sent as a backup first; without that nothing is replaced", async () => {
   await bot.library();
   await bot.msg(USER, "/start");
+  await bot.sql("INSERT INTO song_parts (song_id, ext, parts) VALUES (3, 'flac', '[[\"p\",5]]')");
   bot.fail.push((c) => c.method === "sendDocument" && { status: 403, body: { description: "Forbidden" } });
   await restoreInChat(fixture("backup.db.gz"));
   assert.ok(bot.texts().some((t) => t.includes("was not restored")));
@@ -83,9 +84,11 @@ test("existing data is sent as a backup first; without that nothing is replaced"
   const db = openDb(gunzipSync(saved.files.document.data));
   assert.equal(dump(db, "songs").length, 12);
   assert.equal((await bot.sql("SELECT name FROM artists"))[0].name, "أم كلثوم");
+  assert.equal((await bot.sql("SELECT * FROM song_parts")).length, 0);
   // Undo: the safety backup restores too.
   bot.calls.length = 0;
   await restoreInChat(saved.files.document.data, "undo");
+  assert.deepEqual(await bot.sql("SELECT * FROM song_parts"), [{ song_id: 3, ext: "flac", parts: '[["p",5]]' }]);
   assert.equal((await bot.sql("SELECT name FROM artists"))[0].name, "The Band");
 });
 

@@ -22,6 +22,6 @@ export function secured(res: Response, path: string): Response {
   h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
   h.set("Strict-Transport-Security", "max-age=31536000");
   h.set("Cross-Origin-Opener-Policy", "same-origin");
-  if (/^\/(api|setup)\//.test(path) && !path.startsWith("/api/cover/")) h.set("Cache-Control", "no-store");
+  if (/^\/(api|setup)\//.test(path) && !/^\/api\/(cover|play)\//.test(path)) h.set("Cache-Control", "no-store");
   return out;
 }
