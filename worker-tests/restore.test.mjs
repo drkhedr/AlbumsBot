@@ -260,6 +260,7 @@ test("if the old server starts again, the bot is taken back and the admins are t
   bot.key = (await (await bot.setup("connect")).json()).key;
   await check();
   assert.equal(bot.of("setWebhook").length, 1); // nothing to repair
+  assert.deepEqual(bot.of("setChatMenuButton").map((c) => [c.menu_button.text, c.menu_button.web_app.url]), [["الالبومات", `${ORIGIN}/app/`]]);
 
   bot.oldServerStarts();
   assert.equal((await (await bot.setup("status")).json()).menu, "https://old.example/app/");
@@ -291,4 +292,17 @@ test("a bot lost to the old server before the address was recorded comes back by
   assert.equal((await bot.fetch("/setup")).status, 404); // still closed
   assert.equal(bot.of("setWebhook").length, 2);
   assert.equal(bot.last("setChatMenuButton").menu_button.web_app.url, `${ORIGIN}/app/`);
+});
+
+test("a connected bot gets the right menu button by itself", async () => {
+  await bot.setup("connect");
+  await bot.sql("UPDATE state SET value = '1' WHERE key = 'connected'"); // connected before this version
+  bot.setMenu("Open app", "https://old.example/app/");
+  await bot.msg(USER, "/start"); // any message is enough
+  const wanted = { type: "web_app", text: "الالبومات", web_app: { url: `${ORIGIN}/app/` } };
+  assert.deepEqual(bot.menu(), wanted);
+  bot.setMenu("الالبومات", "https://old.example/app/"); // later, by hand
+  await (await bot.mf.getWorker()).scheduled({ cron: "*/10 * * * *" });
+  assert.deepEqual(bot.menu(), wanted);
+  assert.ok(!bot.texts().some((t) => t.includes("systemctl"))); // the bot wasn't taken, so no warning
 });
