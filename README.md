@@ -12,6 +12,7 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | | Chat (inline buttons) | Mini App |
 |---|---|---|
 | Browse artists → albums → songs | ✅ (paginated) | ✅ (cover grid) |
+| Play songs without leaving the app (Cloudflare version) | | ✅ ▶️ button, player bar with pause, seek and next song |
 | Get one song | ✅ tap the song | ✅ ⬇️ button |
 | Get a whole album | ✅ "Get all N songs" | ✅ "Get all" / main button |
 | Pick several songs or albums at once | | ✅ checkboxes |
@@ -30,6 +31,7 @@ Notes:
 - Add as many artists as you like. While there is only one, the bot skips the artist list and shows that artist's albums straight away; once you add a second, users choose the artist first.
 - Songs are stored on Telegram's servers (the bot keeps each file's `file_id`), so delivery is instant and the server needs no media storage. A full album is sent as groups of up to 10 audio files.
 - **Protected content:** songs are sent with Telegram's content protection, so they can't be forwarded or saved (`PROTECT_CONTENT=0` turns this off). To share, users tap **🔗 Share**, which shares a link instead: `https://t.me/<your_bot>?start=song_12` sends that song when opened, `?start=album_3` opens the album and `?start=artist_1` opens the artist. Protection stops forwarding and saving inside Telegram; it can't stop someone recording their screen or sound.
+- **Playing in the app (Cloudflare version):** the Worker streams the song from Telegram through a signed link that is valid for one song and 6 hours. There is no download button, but the audio does reach the listener's device, so this protects less than a protected chat message: someone with technical skills can save it. The sound stops when the app is closed. Plays aren't counted in the statistics.
 - **Languages:** every user sees the bot and the Mini App in Arabic or English, picked from their Telegram app language (Arabic for any `ar*` code, English otherwise). `/language` in the chat, or the ع / EN button next to the app's search bar, overrides it; choosing **Auto** goes back to detection. The choice is saved per user and shared by the chat and the app. The bot's command menu is translated too.
 - Everything lives in one SQLite file (or a D1 database on Cloudflare). A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
 - Statistics: total, new and active users, songs delivered (via chat vs. app), full-album requests, top songs, top albums, recent users, and downloads per day.
@@ -82,6 +84,22 @@ As an admin, send the backup file to the bot, or reply to an old backup message 
 - Artists, albums, songs, users and settings change together or not at all. Ids stay the same, so shared links keep working.
 - Delivery statistics follow in the background. Cloudflare's free plan allows 100,000 database writes a day, so at most 20,000 statistics rows are copied per day; a long history takes a few days to show up fully in `/stats`.
 - Telegram lets bots download files up to 20 MB; for bigger ones send `/setup` and upload them there. The limit there is 32 MB uncompressed.
+
+### Playing songs over 20 MB
+
+Telegram doesn't let bots download files over 20 MB, which includes many FLAC files. The app plays those from a second copy, stored on Telegram in pieces of 19 MB and with unchanged quality. The pieces are silent messages in your chat with the bot (or in `STORAGE_CHAT_ID`); don't delete them.
+
+- **Songs you already have:** run this once on any Linux server. It downloads the large songs from Telegram, stores the pieces, and reports in your chat. You can run it again at any time; finished songs are skipped.
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/drkhedr/AlbumsBot/main/scripts/large-songs.sh | sudo bash
+  ```
+
+  It asks for an `api_id` and `api_hash`, which you create at <https://my.telegram.org> under *API development tools*.
+- **Songs uploaded in the app's Admin tab:** the pieces are stored during the upload.
+- **Songs sent to the bot in chat:** the bot tells you when one is over 20 MB. Run the command again, or open the album in the app, tap **🎧 Large songs** and pick the file.
+
+Until then a large song offers to be sent to the chat instead.
 
 ### Good to know
 
@@ -218,7 +236,7 @@ When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app 
 - **Admins** are recognised only by the signed user id matched against `ADMIN_IDS`, for both the chat panel and the `/api/admin/*` endpoints.
 - **Rate limits** per user: `API_RATE_PER_MINUTE` (default 120) API calls and `SEND_RATE_PER_MINUTE` (default 10) song-sending requests per minute. Listener requests are limited to 64 KB, and at most 200 songs per request.
 - **Browser hardening:** a strict Content-Security-Policy (only this site's scripts plus Telegram's SDK, framing only by Telegram Web), `nosniff`, `no-referrer`, HSTS, and `no-store` caching for API responses. All text from the database is HTML-escaped before it's shown.
-- **No file ids leak:** the API never returns Telegram `file_id`s. Cover images are served through links signed with an HMAC, so they can't be enumerated.
+- **No file ids leak:** the API never returns Telegram `file_id`s to listeners. (Admins get those of large songs, for `scripts/large_songs.py`.) Telegram's file addresses contain the bot token, so audio and covers always pass through the server. Cover images are served through links signed with an HMAC, so they can't be enumerated.
 - **Behind Cloudflare,** the installer only accepts connections from Cloudflare's IP ranges (`CF_ONLY=yes`), so nobody can reach the server directly over plain HTTP around Cloudflare. Telegram itself always opens the app over HTTPS. Cloudflare's Automatic mode should pick Full, because the server offers HTTPS, which encrypts the Cloudflare-to-server leg too. Pick Full or Full (strict) yourself if you want that guaranteed.
 - `DEV_MODE` skips the signature check for local testing only. Never set it on a server.
 

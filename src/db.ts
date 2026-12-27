@@ -4,7 +4,7 @@ import { detect, type Lang } from "./i18n.ts";
 export interface Artist { id: number; name: string; bio: string | null; photo_file_id: string | null; created_at: string; album_count?: number }
 export interface Album { id: number; artist_id: number; title: string; year: number | null; cover_file_id: string | null; created_at: string; artist_name: string; song_count: number }
 export interface Song { id: number; album_id: number; title: string; track_no: number; file_id: string; file_unique_id: string | null; duration: number | null; created_at: string }
-export interface SongInfo extends Song { album_title: string; artist_id: number; artist_name: string }
+export interface SongInfo extends Song { album_title: string; artist_id: number; artist_name: string; play_ext?: string | null; play_parts?: string | null }
 export interface Counts { artists: number; albums: number; songs: number; users: number; downloads: number }
 
 /** The same tables as the server version's SQLite file, so backups work in both directions. */
@@ -19,6 +19,10 @@ export const TABLES: Record<string, string> = {
     id INTEGER PRIMARY KEY AUTOINCREMENT, album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
     title TEXT NOT NULL, track_no INTEGER NOT NULL DEFAULT 0, file_id TEXT NOT NULL, file_unique_id TEXT,
     duration INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  // Songs over 20 MB, which bots can't download: the same file stored in pieces, so the app can play it.
+  // parts is JSON: [[file_id, bytes], …]. Only used on Cloudflare, but part of backups.
+  song_parts: `CREATE TABLE IF NOT EXISTS song_parts (
+    song_id INTEGER PRIMARY KEY REFERENCES songs(id) ON DELETE CASCADE, ext TEXT NOT NULL, parts TEXT NOT NULL)`,
   users: `CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_name TEXT, language_code TEXT,
     joined_at TEXT NOT NULL DEFAULT (datetime('now')), last_seen TEXT NOT NULL DEFAULT (datetime('now')), lang TEXT)`,
@@ -153,8 +157,9 @@ export class Db {
     return this.all("SELECT * FROM songs WHERE album_id = ? ORDER BY track_no, id", albumId);
   }
   getSong(id: number): Promise<SongInfo | null> {
-    return this.one(`SELECT s.*, al.title AS album_title, al.artist_id, ar.name AS artist_name FROM songs s
-      JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id WHERE s.id = ?`, id);
+    return this.one(`SELECT s.*, al.title AS album_title, al.artist_id, ar.name AS artist_name, p.ext AS play_ext, p.parts AS play_parts
+      FROM songs s JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id
+      LEFT JOIN song_parts p ON p.song_id = s.id WHERE s.id = ?`, id);
   }
   getSongs(ids: number[]): Promise<Song[]> {
     return this.all("SELECT * FROM songs WHERE id IN (SELECT value FROM json_each(?)) ORDER BY album_id, track_no, id", JSON.stringify(ids));
@@ -175,6 +180,15 @@ export class Db {
        SELECT ?1, ?2, COALESCE(?3, (SELECT COALESCE(MAX(track_no), 0) + 1 FROM songs WHERE album_id = ?1)), ?4, ?5, ?6
        RETURNING id, track_no`,
       albumId, title.trim(), trackNo, file.file_id, file.file_unique_id ?? null, file.duration ?? null) as Promise<{ id: number; track_no: number }>;
+  }
+
+  /** Songs without stored pieces, a page at a time. */
+  songsWithoutParts(afterId: number, limit: number): Promise<Song[]> {
+    return this.all("SELECT * FROM songs s WHERE id > ? AND NOT EXISTS (SELECT 1 FROM song_parts WHERE song_id = s.id) ORDER BY id LIMIT ?", afterId, limit);
+  }
+  async setPlayParts(songId: number, ext: string, parts: string): Promise<void> {
+    await this.run(`INSERT INTO song_parts (song_id, ext, parts) VALUES (?, ?, ?)
+      ON CONFLICT(song_id) DO UPDATE SET ext = excluded.ext, parts = excluded.parts`, songId, ext, parts);
   }
 
   /** ``fields`` keys must come from code, never from a request. */
