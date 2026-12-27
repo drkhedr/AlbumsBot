@@ -4,7 +4,7 @@ import type { Artist, Stats } from "../db.ts";
 import { esc, isLang, LANGS, type Key, type Lang } from "../i18n.ts";
 import { adm, btn, kb, nav, PAGE_SIZE, pageOf } from "../keyboards.ts";
 import { RESTORE_STEP } from "../maintenance.ts";
-import { type Button, type CallbackQuery, type FileInfo, htmlText, type Markup, type Message } from "../telegram.ts";
+import { type Button, type CallbackQuery, type FileInfo, htmlText, type Markup, MAX_DOWNLOAD, type Message } from "../telegram.ts";
 import { makeSetupKey } from "../web/auth.ts";
 import { answer, fillName, renderAlbum, renderArtist, renderHome, START_KEY, startKey, startTemplate, type View } from "./user.ts";
 
@@ -196,7 +196,7 @@ export async function adminMessage(ctx: Ctx, m: Message, command: string | null)
       if (file) {
         const title = songTitle(m);
         const song = await db.addSong(data.album_id, title, file);
-        await ctx.tg.message(chat, `✅ ${song.track_no}. ${esc(title)}`, undefined,
+        await ctx.tg.message(chat, `✅ ${song.track_no}. ${esc(title)}${(file.file_size ?? 0) > MAX_DOWNLOAD ? `\n${t("adm_song_big")}` : ""}`, undefined,
           { reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } });
       } else if (command === "done") {
         await db.clearStep(uid);

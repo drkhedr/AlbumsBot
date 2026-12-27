@@ -16,6 +16,7 @@ const SECRET = createHash("sha256").update(`albumsbot-webhook:${TOKEN}`).digest(
 export async function startBot(vars = {}) {
   const calls = []; // every Telegram API call: {method, ...params, files}
   const files = {}; // file_id → bytes for getFile downloads
+  const fileRequests = []; // downloads: {path, range}
   const fail = []; // [(call) => ({status, body}) | undefined]
   let webhook = "";
   let menu = { type: "commands" };
@@ -26,7 +27,12 @@ export async function startBot(vars = {}) {
     if (url.host !== "api.telegram.org") return new Response("unexpected host", { status: 500 });
     if (url.pathname.startsWith("/file/")) {
       const data = files[decodeURIComponent(url.pathname.split("/").at(-1))];
-      return data ? new Response(data) : new Response("", { status: 404 });
+      fileRequests.push({ path: url.pathname, range: request.headers.get("range") });
+      if (!data) return new Response("", { status: 404 });
+      const range = bot.ranges && /^bytes=(\d+)-(\d*)$/.exec(request.headers.get("range") ?? "");
+      if (!range) return new Response(data, { headers: { "Content-Length": String(data.length) } });
+      const [start, end] = [Number(range[1]), Math.min(Number(range[2] || Infinity), data.length - 1)];
+      return new Response(data.subarray(start, end + 1), { status: 206, headers: { "Content-Range": `bytes ${start}-${end}/${data.length}`, "Content-Length": String(end - start + 1) } });
     }
     if (!url.pathname.startsWith(`/bot${TOKEN}/`)) return Response.json({ ok: false, description: "Unauthorized" }, { status: 401 });
     const call = { method: url.pathname.split("/").at(-1), ...Object.fromEntries(url.searchParams), files: {}, at: Date.now() };
@@ -45,7 +51,7 @@ export async function startBot(vars = {}) {
     const message = { message_id: n, chat: { id: Number(call.chat_id), type: "private" } };
     const result = {
       getMe: () => ({ id: 1, username: "AlbumsTestBot" }),
-      getFile: () => ({ file_path: `documents/${encodeURIComponent(call.file_id)}` }),
+      getFile: () => ({ file_path: `documents/${encodeURIComponent(call.file_id)}`, file_size: files[call.file_id]?.length }),
       setWebhook: () => { webhook = call.url; return true; },
       deleteWebhook: () => { webhook = ""; return true; },
       setChatMenuButton: () => { menu = call.menu_button; return true; },
@@ -53,7 +59,13 @@ export async function startBot(vars = {}) {
       getWebhookInfo: () => ({ url: webhook, pending_update_count: 0 }),
       sendAudio: () => ({ ...message, audio: { file_id: `aud${n}`, file_unique_id: `u${n}`, duration: 180 } }),
       sendPhoto: () => ({ ...message, photo: [{ file_id: "small" }, { file_id: `pho${n}` }] }),
-      sendMessage: () => message, sendDocument: () => message, editMessageText: () => message,
+      sendMessage: () => message,
+      sendDocument: () => {
+        const data = call.files.file?.data;
+        if (!data) return message;
+        files[`doc${n}`] = data;
+        return { ...message, document: { file_id: `doc${n}`, file_size: data.length } };
+      }, editMessageText: () => message,
       sendMediaGroup: () => call.media.map(() => message),
     }[call.method]?.() ?? true;
     return Response.json({ ok: true, result });
@@ -72,7 +84,8 @@ export async function startBot(vars = {}) {
   }));
 
   const bot = {
-    mf, calls, files, fail,
+    mf, calls, files, fileRequests, fail,
+    ranges: false, // whether Telegram's file server answers Range requests
     menu: () => menu,
     setMenu(text, url) { menu = { type: "web_app", text, web_app: { url } }; },
     /** What the server version does whenever it starts. */

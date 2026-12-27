@@ -56,7 +56,37 @@ export class Telegram {
     if (!res.ok) throw new TelegramError(res.status, "download failed");
     return res;
   }
+
+  /** Where a file is on Telegram's server, and its size. Remembered, because players read a song piece by piece. */
+  async file(fileId: string): Promise<{ path: string; size?: number }> {
+    const known = filePaths.get(fileId);
+    if (known && known.until > Date.now()) return known;
+    const f = await this.call<{ file_path?: string; file_size?: number }>("getFile", { file_id: fileId });
+    if (!f.file_path) throw new TelegramError(404, "download failed");
+    if (filePaths.size >= 500) filePaths.clear();
+    const file = { path: f.file_path, size: f.file_size, until: Date.now() + FILE_PATH_MS };
+    filePaths.set(fileId, file);
+    return file;
+  }
+
+  /** Like download(), but passes on a Range header. Telegram may still answer 200 with the whole file. */
+  async open(fileId: string, range: string | null): Promise<{ res: Response }> {
+    for (let retry = false; ; retry = true) {
+      const { path } = await this.file(fileId);
+      const res = await fetch(`https://api.telegram.org/file/bot${this.token}/${path}`, range ? { headers: { Range: range } } : {});
+      if (res.ok && res.body) return { res };
+      await res.body?.cancel();
+      filePaths.delete(fileId); // the remembered address may have expired, so ask once more
+      if (retry) throw new TelegramError(res.status, "download failed");
+    }
+  }
 }
+
+/** Bots can't download bigger files (documented as 20 MB). */
+export const MAX_DOWNLOAD = 20 * 1024 * 1024;
+/** Telegram keeps a file's address valid for at least an hour. */
+const FILE_PATH_MS = 50 * 60 * 1000;
+const filePaths = new Map<string, { path: string; size?: number; until: number }>();
 
 /** Run a call again when Telegram says to slow down, for waits of up to ``maxWait`` seconds. */
 export async function retrying<R>(fn: () => Promise<R>, maxWait = 20): Promise<R> {

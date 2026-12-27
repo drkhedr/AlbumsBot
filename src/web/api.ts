@@ -9,6 +9,7 @@ import { LAST_BACKUP_KEY } from "../maintenance.ts";
 import { type Message, TelegramError } from "../telegram.ts";
 import { AuthError, safeEqual, signPath, validateInitData, type WebUser } from "./auth.ts";
 import { HttpError, json } from "./http.ts";
+import { addPiece, largeSongs, play, setPieces, withPlayUrls } from "./play.ts";
 
 const MAX_UPLOAD = 50 * 1024 * 1024; // Bot API upload limit
 const MAX_PHOTO = 10 * 1024 * 1024; // Telegram's limit for photos
@@ -26,7 +27,7 @@ async function publicRow(ctx: Ctx, row: Artist | Album, kind: "artist" | "album"
   return { ...rest, cover_url: fileId ? `${path}?s=${await signPath(`${path}:${fileId}`, ctx.cfg.token)}` : null };
 }
 const publicRows = (ctx: Ctx, rows: (Artist | Album)[], kind: "artist" | "album") => Promise.all(rows.map((r) => publicRow(ctx, r, kind)));
-const pick = <R extends object, K extends keyof R>(row: R, keys: K[]) => Object.fromEntries(keys.map((k) => [k, row[k]]));
+const pick = <R extends object, K extends keyof R>(row: R, keys: K[]) => Object.fromEntries(keys.map((k) => [k, row[k]])) as Pick<R, K>;
 
 // ---- request bodies ----------------------------------------------------------------------
 
@@ -118,7 +119,7 @@ async function addSong(r: Req): Promise<unknown> {
 
 const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/me$/, async ({ ctx, user, admin, savedLang }) => (
-    { user, is_admin: admin, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
+    { user, is_admin: admin, can_play: true, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
   )],
   // Shared with the bot's /language setting.
   ["PUT", /^\/api\/me\/lang$/, async ({ ctx, user, request }) => {
@@ -139,20 +140,20 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     if (!artist) throw new HttpError(404, "Artist not found");
     return { ...(await publicRow(ctx, artist, "artist")), albums: await publicRows(ctx, await ctx.db.listAlbums(id), "album") };
   }],
-  ["GET", /^\/api\/albums\/(\d+)$/, async ({ ctx, id }) => {
+  ["GET", /^\/api\/albums\/(\d+)$/, async ({ ctx, user, id }) => {
     const album = await ctx.db.getAlbum(id);
     if (!album) throw new HttpError(404, "Album not found");
     const songs = (await ctx.db.listSongs(id)).map((s) => pick(s, ["id", "title", "track_no", "duration"]));
-    return { ...(await publicRow(ctx, album, "album")), songs };
+    return { ...(await publicRow(ctx, album, "album")), songs: await withPlayUrls(ctx, user.id, songs) };
   }],
-  ["GET", /^\/api\/search$/, async ({ ctx, url }) => {
+  ["GET", /^\/api\/search$/, async ({ ctx, user, url }) => {
     const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
     if (q.length < 2) return { artists: [], albums: [], songs: [] };
     const r = await ctx.db.search(q);
     return {
       artists: await publicRows(ctx, r.artists, "artist"),
       albums: await publicRows(ctx, r.albums, "album"),
-      songs: r.songs.map((s) => pick(s, ["id", "title", "album_id", "album_title", "artist_name", "track_no"])),
+      songs: await withPlayUrls(ctx, user.id, r.songs.map((s) => pick(s, ["id", "title", "album_id", "album_title", "artist_name", "track_no", "duration"]))),
     };
   }],
   ["POST", /^\/api\/send$/, async ({ ctx, user, request }) => {
@@ -241,6 +242,9 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   }],
   ["DELETE", /^\/api\/admin\/albums\/(\d+)$/, async ({ ctx, id }) => { await ctx.db.remove("albums", id); return { ok: true }; }],
   ["POST", /^\/api\/admin\/songs$/, addSong],
+  ["GET", /^\/api\/admin\/large-songs$/, ({ ctx, url }) => largeSongs(ctx, int(url.searchParams.get("after") ?? 0, "after"))],
+  ["POST", /^\/api\/admin\/pieces$/, (r) => addPiece(r.ctx, r.request, storageChat(r))],
+  ["PUT", /^\/api\/admin\/songs\/(\d+)\/pieces$/, async ({ ctx, id, request }) => setPieces(ctx, id, await readJson(request))],
   ["PATCH", /^\/api\/admin\/songs\/(\d+)$/, async ({ ctx, id, request }) => {
     const { fields } = await readForm(request);
     const changes: Record<string, unknown> = {};
@@ -277,6 +281,7 @@ async function cover(ctx: Ctx, request: Request, url: URL, exec: ExecutionContex
 export async function handleApi(base: Ctx, request: Request, url: URL, exec: ExecutionContext): Promise<Response> {
   const path = url.pathname;
   if (request.method === "GET" && path.startsWith("/api/cover/")) return cover(base, request, url, exec);
+  if (request.method === "GET" && path.startsWith("/api/play/")) return play(base, request, url);
   // No login needed: lets the page link to the bot when it's opened outside Telegram.
   if (request.method === "GET" && path === "/api/public/bot") return json({ bot_username: base.botName });
 
