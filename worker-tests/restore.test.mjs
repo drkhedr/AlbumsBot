@@ -209,15 +209,15 @@ test("setup page: token check, restore by upload, connect and disconnect", async
 
 test("scheduled backups run only while the bot is connected here, and only when due", async () => {
   const worker = await bot.mf.getWorker();
-  await worker.scheduled({ cron: "7 * * * *" });
+  await worker.scheduled({ cron: "*/10 * * * *" });
   assert.equal(bot.of("sendDocument").length, 0);
   await bot.setup("connect");
-  await worker.scheduled({ cron: "7 * * * *" });
+  await worker.scheduled({ cron: "*/10 * * * *" });
   assert.equal(bot.of("sendDocument").length, 1);
-  await worker.scheduled({ cron: "7 * * * *" });
+  await worker.scheduled({ cron: "*/10 * * * *" });
   assert.equal(bot.of("sendDocument").length, 1);
   await bot.sql("UPDATE settings SET value = CAST(value - 86400 AS TEXT) WHERE key = 'last_backup_at'");
-  await worker.scheduled({ cron: "7 * * * *" });
+  await worker.scheduled({ cron: "*/10 * * * *" });
   assert.equal(bot.of("sendDocument").length, 2);
 });
 
@@ -244,4 +244,65 @@ test("without a bot token nothing works; SETUP_OPEN reopens a closed page", asyn
   assert.equal((await open.setup("status")).status, 200);
   assert.equal((await open.setup("status", undefined, "x")).status, 401);
   await open.mf.dispose();
+});
+
+test("an old WEBAPP_URL variable can't send people to the old server", async () => {
+  const copied = await startBot({ WEBAPP_URL: "https://old.example/app/" });
+  await copied.setup("connect");
+  assert.equal(copied.last("setChatMenuButton").menu_button.web_app.url, `${ORIGIN}/app/`);
+  await copied.msg(ADMIN, "/admin");
+  assert.equal(buttons(copied.last("sendMessage")).find((b) => b.web_app).web_app.url, `${ORIGIN}/app/?admin=1`);
+  await copied.mf.dispose();
+});
+
+test("if the old server starts again, the bot is taken back and the admins are told once", async () => {
+  const check = async () => (await bot.mf.getWorker()).scheduled({ cron: "*/10 * * * *" });
+  bot.key = (await (await bot.setup("connect")).json()).key;
+  await check();
+  assert.equal(bot.of("setWebhook").length, 1); // nothing to repair
+  assert.deepEqual(bot.of("setChatMenuButton").map((c) => [c.menu_button.text, c.menu_button.web_app.url]), [["الالبومات", `${ORIGIN}/app/`]]);
+
+  bot.oldServerStarts();
+  assert.equal((await (await bot.setup("status")).json()).menu, "https://old.example/app/");
+  await check();
+  const status = await (await bot.setup("status")).json();
+  assert.deepEqual([status.connected, status.menu, status.app], [true, `${ORIGIN}/app/`, `${ORIGIN}/app/`]);
+  bot.oldServerStarts();
+  await check();
+  assert.equal(bot.of("setWebhook").length, 3);
+  assert.equal(bot.texts().filter((t) => t.includes("systemctl disable --now albumsbot")).length, 1);
+
+  await bot.setup("disconnect"); // going back on purpose is respected
+  bot.oldServerStarts();
+  await check();
+  assert.equal(bot.of("setWebhook").length, 3);
+});
+
+test("bots connected before the address was recorded get it from Telegram's next call", async () => {
+  await bot.setup("connect");
+  await bot.sql("UPDATE state SET value = '1' WHERE key = 'connected'");
+  await bot.msg(USER, "/start");
+  assert.equal((await bot.sql("SELECT value FROM state WHERE key = 'connected'"))[0].value, ORIGIN);
+});
+
+test("a bot lost to the old server before the address was recorded comes back by opening /setup", async () => {
+  await bot.setup("connect");
+  await bot.sql("UPDATE state SET value = '1' WHERE key = 'connected'");
+  bot.oldServerStarts();
+  assert.equal((await bot.fetch("/setup")).status, 404); // still closed
+  assert.equal(bot.of("setWebhook").length, 2);
+  assert.equal(bot.last("setChatMenuButton").menu_button.web_app.url, `${ORIGIN}/app/`);
+});
+
+test("a connected bot gets the right menu button by itself", async () => {
+  await bot.setup("connect");
+  await bot.sql("UPDATE state SET value = '1' WHERE key = 'connected'"); // connected before this version
+  bot.setMenu("Open app", "https://old.example/app/");
+  await bot.msg(USER, "/start"); // any message is enough
+  const wanted = { type: "web_app", text: "الالبومات", web_app: { url: `${ORIGIN}/app/` } };
+  assert.deepEqual(bot.menu(), wanted);
+  bot.setMenu("الالبومات", "https://old.example/app/"); // later, by hand
+  await (await bot.mf.getWorker()).scheduled({ cron: "*/10 * * * *" });
+  assert.deepEqual(bot.menu(), wanted);
+  assert.ok(!bot.texts().some((t) => t.includes("systemctl"))); // the bot wasn't taken, so no warning
 });

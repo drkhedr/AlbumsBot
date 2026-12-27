@@ -9,18 +9,76 @@ import { makeSetupKey, safeEqual, validSetupKey, webhookSecret } from "./web/aut
 import { HttpError, json } from "./web/http.ts";
 
 export const WEBHOOK_PATH = "/telegram/webhook";
-export const CONNECTED = "connected"; // state key: set while Telegram sends updates here
+/** State key, set while the bot is meant to run here: the address it was connected at ("1" if it was
+    connected before addresses were recorded). */
+export const CONNECTED = "connected";
+
+/** Make Telegram send updates to ``origin`` and open the Mini App there. */
+async function connect(ctx: Ctx, origin: string): Promise<void> {
+  await setCommands(ctx);
+  await setMenuButton(ctx, origin);
+  const secret_token = await webhookSecret(ctx.cfg.token);
+  await retrying(() => ctx.tg.call("setWebhook", {
+    url: origin + WEBHOOK_PATH, secret_token, allowed_updates: ["message", "callback_query"], drop_pending_updates: false,
+  }));
+}
+
+/**
+ * Keep the menu button right, and take the bot back if another copy took it. The server version does that whenever it starts: it
+ * points the menu button at its own address and removes the webhook. Admins are told, once a day at most.
+ */
+export async function keepConnected(ctx: Ctx): Promise<void> {
+  const origin = await ctx.db.getState(CONNECTED);
+  if (!origin?.startsWith("https://")) return;
+  const info = await ctx.tg.call<{ url: string }>("getWebhookInfo");
+  if (info.url === origin + WEBHOOK_PATH) {
+    const menu = await ctx.tg.call<MenuButton>("getChatMenuButton");
+    if (menu.text !== MENU_TEXT || menu.web_app?.url !== `${origin}/app/`) await setMenuButton(ctx, origin);
+    return;
+  }
+  console.warn("another copy of the bot took over; connecting again");
+  await connect(ctx, origin);
+  const today = new Date().toISOString().slice(0, 10);
+  if ((await ctx.db.getState("takeover_notice")) === today) return;
+  await ctx.db.setState("takeover_notice", today);
+  for (const id of ctx.cfg.adminIds) {
+    const t = translator(await ctx.db.userLang(id));
+    await ctx.tg.message(id, t("adm_taken_back")).catch((e) => console.warn("takeover notice:", e.message));
+  }
+}
+
+let originSaved = false; // once per isolate
+/** Fill in the address for bots connected before it was recorded, from a request that just came in.
+    Only the owner's own domains lead to this Worker, so any of them is right. */
+export async function rememberOrigin(ctx: Ctx, origin: string): Promise<void> {
+  if (originSaved || !origin.startsWith("https://")) return;
+  if ((await ctx.db.getState(CONNECTED)) === "1") {
+    await ctx.db.setState(CONNECTED, origin);
+    // Put the button (and the bot, if the old server took it) right now instead of at the next check.
+    await keepConnected(ctx).catch((e) => console.error("connection check failed", e));
+  }
+  originSaved = true;
+}
 
 /** Closed pages answer like pages that don't exist. SETUP_OPEN=1 (set in the Cloudflare dashboard)
     opens it for an owner whose bot can't send the link. */
 export async function requireSetupOpen(ctx: Ctx, request: Request, url: URL): Promise<void> {
   if (ctx.env.SETUP_OPEN?.trim() === "1" || !(await ctx.db.getState(CONNECTED))) return;
   const key = request.headers.get("X-Setup-Key") || url.searchParams.get("key") || "";
+  await rememberOrigin(ctx, url.origin);
   if (!(await validSetupKey(key, ctx.cfg.token))) throw new HttpError(404, "Not found");
 }
 
-/** Command menus in both languages, and the menu button that opens the Mini App. */
-async function setupBotUi(ctx: Ctx): Promise<void> {
+/** The button next to the message box; the owner chose this one label for everyone. */
+const MENU_TEXT = "الالبومات";
+interface MenuButton { type: string; text?: string; web_app?: { url: string } }
+
+async function setMenuButton(ctx: Ctx, origin: string): Promise<void> {
+  await retrying(() => ctx.tg.call("setChatMenuButton", { menu_button: { type: "web_app", text: MENU_TEXT, web_app: { url: `${origin}/app/` } } }));
+}
+
+/** Command menus in both languages. */
+async function setCommands(ctx: Ctx): Promise<void> {
   const common = ["start", "search", "language", "help"] as const;
   const admin = [...common, "admin", "stats", "backup", "restore", "setup", "cancel"] as const;
   for (const lang of LANGS) {
@@ -33,7 +91,6 @@ async function setupBotUi(ctx: Ctx): Promise<void> {
         .catch((e) => console.warn("admin commands (has this admin pressed Start?):", e.message));
     }
   }
-  await ctx.tg.call("setChatMenuButton", { menu_button: { type: "web_app", text: "Open app", web_app: { url: ctx.cfg.webappUrl } } });
 }
 
 export async function handleSetup(env: Env, ctx: Ctx, request: Request, url: URL): Promise<Response> {
@@ -46,12 +103,13 @@ export async function handleSetup(env: Env, ctx: Ctx, request: Request, url: URL
     throw success ? new HttpError(401, "Wrong token", "wrong_token") : new HttpError(429, "Too many requests", "slow_down");
   }
   const webhook = url.origin + WEBHOOK_PATH;
-  const secret = await webhookSecret(ctx.cfg.token);
 
   switch (url.pathname) {
     case "/setup/status": {
       const info = await ctx.tg.call<{ url: string; pending_update_count: number; last_error_message?: string }>("getWebhookInfo");
+      const menu = await ctx.tg.call<MenuButton>("getChatMenuButton");
       return json({
+        app: ctx.cfg.webappUrl, menu: menu.web_app?.url ?? null,
         bot: ctx.botName, admins: ctx.cfg.adminIds.length, connected: info.url === webhook,
         other_webhook: info.url !== webhook && info.url ? new URL(info.url).host : null,
         last_error: info.url === webhook ? info.last_error_message ?? null : null, counts: await ctx.db.counts(),
@@ -66,11 +124,8 @@ export async function handleSetup(env: Env, ctx: Ctx, request: Request, url: URL
     }
     case "/setup/connect":
       if (!ctx.cfg.adminIds.length) throw new HttpError(400, "ADMIN_IDS is not set", "no_admins");
-      await setupBotUi(ctx);
-      await retrying(() => ctx.tg.call("setWebhook", {
-        url: webhook, secret_token: secret, allowed_updates: ["message", "callback_query"], drop_pending_updates: false,
-      }));
-      await ctx.db.setState(CONNECTED, "1");
+      await connect(ctx, url.origin);
+      await ctx.db.setState(CONNECTED, url.origin);
       return json({ ok: true, key: await makeSetupKey(ctx.cfg.token) }); // keeps this visit going
     case "/setup/disconnect":
       await ctx.tg.call("deleteWebhook", { drop_pending_updates: false });
