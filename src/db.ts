@@ -1,4 +1,5 @@
 /** D1 storage for artists, albums, songs, users and download statistics. */
+import { detect, type Lang } from "./i18n.ts";
 
 export interface Artist { id: number; name: string; bio: string | null; photo_file_id: string | null; created_at: string; album_count?: number }
 export interface Album { id: number; artist_id: number; title: string; year: number | null; cover_file_id: string | null; created_at: string; artist_name: string; song_count: number }
@@ -116,6 +117,10 @@ export class Db {
          last_name = excluded.last_name, language_code = excluded.language_code, last_seen = datetime('now')
        RETURNING lang`, u.id, u.username ?? null, u.first_name ?? null, u.last_name ?? null, u.language_code ?? null);
     return row?.lang ?? null;
+  }
+  async userLang(userId: number): Promise<Lang> {
+    const u = await this.one<{ language_code: string | null; lang: string | null }>("SELECT language_code, lang FROM users WHERE id = ?", userId);
+    return detect(u?.language_code, u?.lang);
   }
   async setUserLang(userId: number, lang: string | null): Promise<void> {
     await this.run("UPDATE users SET lang = ? WHERE id = ?", lang, userId);

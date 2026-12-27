@@ -11,7 +11,6 @@ export interface Env {
   SEND_LIMITER: RateLimit;
   BOT_TOKEN?: string;
   ADMIN_IDS?: string;
-  WEBAPP_URL?: string;
   STORAGE_CHAT_ID?: string;
   PROTECT_CONTENT?: string;
   INIT_DATA_MAX_AGE?: string;
@@ -22,7 +21,8 @@ export interface Env {
 export interface Config {
   token: string;
   adminIds: number[];
-  /** Mini App address; defaults to /app/ on the address this Worker is reached at. */
+  /** Mini App address: always /app/ on the address this Worker is reached at. There is deliberately no
+      WEBAPP_URL variable as on the server version: a value copied from there sent people to the old server. */
   webappUrl: string | null;
   /** Chat where files uploaded in the web admin panel are stored; default: the uploading admin's own chat. */
   storageChatId: number | null;
@@ -37,11 +37,10 @@ function num(raw: string | undefined, fallback: number): number {
 }
 
 export function loadConfig(env: Env, origin?: string): Config {
-  const webapp = env.WEBAPP_URL?.trim() || (origin ? `${origin}/app/` : null);
   return {
     token: env.BOT_TOKEN?.trim() ?? "",
     adminIds: [...new Set((env.ADMIN_IDS ?? "").split(/[\s,;]+/).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))],
-    webappUrl: webapp && !webapp.endsWith("/") ? `${webapp}/` : webapp,
+    webappUrl: origin ? `${origin}/app/` : null,
     storageChatId: num(env.STORAGE_CHAT_ID, 0) || null,
     protect: !["0", "false", "no", "off"].includes((env.PROTECT_CONTENT ?? "").trim().toLowerCase()),
     initDataMaxAge: Math.max(1, num(env.INIT_DATA_MAX_AGE, 3600)),
