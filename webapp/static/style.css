@@ -135,3 +135,24 @@ a.btn { text-decoration: none; display: block; }
 .has-player main { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
 .has-player .toast { bottom: calc(122px + env(safe-area-inset-bottom)); }
 .toast { white-space: pre-line; }
+
+/* admin: users and broadcast */
+.user-tools { display: flex; gap: 8px; margin-bottom: 10px; }
+.user-tools input, .user-tools select { min-width: 0; border: 0; border-radius: 12px; padding: 10px 14px; background: var(--section); color: var(--text); }
+.user-tools input { flex: 1; }
+button.user { width: 100%; border: 0; border-bottom: 1px solid var(--bg2); background: none; text-align: start; cursor: pointer; }
+button.user .name, button.user .hint { display: block; }
+[dir="ltr"] button.user .name, [dir="ltr"] .form h1 { text-align: left; }
+[dir="rtl"] button.user .name, [dir="rtl"] .form h1 { text-align: right; }
+.badge { flex: none; font-size: 12px; font-weight: 600; color: var(--hint); }
+.badge.danger { color: var(--danger); }
+.more { margin-top: 10px; background: var(--section) !important; }
+.form h1 { margin: 0; overflow-wrap: anywhere; }
+.form .sub { margin: 0; }
+.fact { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.fact span { color: var(--hint); }
+.fact a { color: var(--link); }
+#bc-status .form { margin-bottom: 12px; }
+#bc-status progress { width: 100%; accent-color: var(--accent); }
+#bc-confirm { display: grid; gap: 10px; }
+.sub.small { font-size: 13px; margin-top: 8px; }

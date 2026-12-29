@@ -308,4 +308,16 @@ test("a connected bot gets the right menu button by itself", async () => {
   await (await bot.mf.getWorker()).scheduled({ cron: "*/10 * * * *" });
   assert.deepEqual(bot.menu(), wanted);
   assert.ok(!bot.texts().some((t) => t.includes("systemctl"))); // the bot wasn't taken, so no warning
+
+  // The command menus are renewed once after an update that changed the commands.
+  const check = async () => (await bot.mf.getWorker()).scheduled({ cron: "*/10 * * * *" });
+  bot.calls.length = 0;
+  await check();
+  assert.equal(bot.of("setMyCommands").length, 0);
+  await bot.sql("DELETE FROM state WHERE key = 'commands_set'");
+  await check();
+  assert.ok(bot.last("setMyCommands").commands.some((c) => c.command === "broadcast"));
+  bot.calls.length = 0;
+  await check();
+  assert.equal(bot.of("setMyCommands").length, 0);
 });

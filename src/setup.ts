@@ -34,6 +34,8 @@ export async function keepConnected(ctx: Ctx): Promise<void> {
   if (info.url === origin + WEBHOOK_PATH) {
     const menu = await ctx.tg.call<MenuButton>("getChatMenuButton");
     if (menu.text !== MENU_TEXT || menu.web_app?.url !== `${origin}/app/`) await setMenuButton(ctx, origin);
+    // An update of the bot can bring new commands.
+    if ((await ctx.db.getState(COMMANDS_SET)) !== commandsVersion(ctx)) await setCommands(ctx);
     return;
   }
   console.warn("another copy of the bot took over; connecting again");
@@ -77,20 +79,25 @@ async function setMenuButton(ctx: Ctx, origin: string): Promise<void> {
   await retrying(() => ctx.tg.call("setChatMenuButton", { menu_button: { type: "web_app", text: MENU_TEXT, web_app: { url: `${origin}/app/` } } }));
 }
 
+const COMMANDS = ["start", "search", "language", "help"] as const;
+const ADMIN_COMMANDS = [...COMMANDS, "admin", "stats", "users", "broadcast", "backup", "restore", "setup", "cancel"] as const;
+/** State key: the commands and admins the menus were last made for. */
+const COMMANDS_SET = "commands_set";
+const commandsVersion = (ctx: Ctx) => `${ADMIN_COMMANDS.join(" ")} | ${ctx.cfg.adminIds.join(" ")}`;
+
 /** Command menus in both languages. */
 async function setCommands(ctx: Ctx): Promise<void> {
-  const common = ["start", "search", "language", "help"] as const;
-  const admin = [...common, "admin", "stats", "backup", "restore", "setup", "cancel"] as const;
   for (const lang of LANGS) {
     const t = translator(lang);
-    const list = (names: readonly (typeof admin)[number][]) => names.map((n) => ({ command: n, description: t(`cmd_${n}`) }));
+    const list = (names: readonly (typeof ADMIN_COMMANDS)[number][]) => names.map((n) => ({ command: n, description: t(`cmd_${n}`) }));
     const language_code = lang === "en" ? undefined : lang; // English is the default
-    await ctx.tg.call("setMyCommands", { commands: list(common), language_code });
+    await ctx.tg.call("setMyCommands", { commands: list(COMMANDS), language_code });
     for (const id of ctx.cfg.adminIds.slice(0, 10)) {
-      await ctx.tg.call("setMyCommands", { commands: list(admin), language_code, scope: { type: "chat", chat_id: id } })
+      await ctx.tg.call("setMyCommands", { commands: list(ADMIN_COMMANDS), language_code, scope: { type: "chat", chat_id: id } })
         .catch((e) => console.warn("admin commands (has this admin pressed Start?):", e.message));
     }
   }
+  await ctx.db.setState(COMMANDS_SET, commandsVersion(ctx));
 }
 
 export async function handleSetup(env: Env, ctx: Ctx, request: Request, url: URL): Promise<Response> {

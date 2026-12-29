@@ -172,7 +172,7 @@ export class Maintenance extends DurableObject<Env> {
       const d1 = this.env.DB;
       const statements = [
         "DROP TABLE IF EXISTS downloads", TABLES.downloads, ...DOWNLOAD_INDEXES,
-        "DELETE FROM song_parts", "DELETE FROM songs", "DELETE FROM albums", "DELETE FROM artists", "DELETE FROM users",
+        "DELETE FROM song_parts", "DELETE FROM songs", "DELETE FROM albums", "DELETE FROM artists", "DELETE FROM users", "DELETE FROM user_status",
         `DELETE FROM settings WHERE key <> '${LAST_BACKUP_KEY}'`, "DELETE FROM admin_state",
         `DELETE FROM state WHERE key = '${HISTORY_DONE}'`,
       ].map((sql) => d1.prepare(sql));
@@ -188,6 +188,7 @@ export class Maintenance extends DurableObject<Env> {
       insert("songs", fixTrackNumbers([...backup.rows("songs")]));
       insert("song_parts", backup.rows("song_parts"));
       insert("users", backup.rows("users"));
+      insert("user_status", backup.rows("user_status"));
       insert("settings", [...backup.rows("settings")].filter(([key]) => key !== LAST_BACKUP_KEY));
       for (const [name, seq] of backup.sequences()) {
         statements.push(d1.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?").bind(seq, name));
