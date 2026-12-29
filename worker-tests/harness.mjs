@@ -60,6 +60,7 @@ export async function startBot(vars = {}) {
       sendAudio: () => ({ ...message, audio: { file_id: `aud${n}`, file_unique_id: `u${n}`, duration: 180 } }),
       sendPhoto: () => ({ ...message, photo: [{ file_id: "small" }, { file_id: `pho${n}` }] }),
       sendMessage: () => message,
+      copyMessage: () => ({ message_id: n }),
       sendDocument: () => {
         const data = call.files.file?.data;
         if (!data) return message;
@@ -77,7 +78,7 @@ export async function startBot(vars = {}) {
     modulesRoot: DIST, modules, compatibilityDate: "2026-12-01",
     bindings: { BOT_TOKEN: TOKEN, ADMIN_IDS: String(ADMIN), ...vars },
     d1Databases: ["DB"],
-    durableObjects: { DELIVERY: { className: "Delivery", useSQLite: true }, MAINTENANCE: { className: "Maintenance", useSQLite: true } },
+    durableObjects: { DELIVERY: { className: "Delivery", useSQLite: true }, MAINTENANCE: { className: "Maintenance", useSQLite: true }, BROADCAST: { className: "Broadcast", useSQLite: true } },
     ratelimits: { API_LIMITER: { namespace_id: "1", simple: { limit: 120, period: 60 } }, SEND_LIMITER: { namespace_id: "2", simple: { limit: 10, period: 60 } } },
     assets: { directory: join(ROOT, "webapp"), binding: "ASSETS", routerConfig: { invoke_user_worker_ahead_of_assets: true, has_user_worker: true } },
     outboundService: telegram,

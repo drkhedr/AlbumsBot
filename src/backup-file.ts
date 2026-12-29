@@ -23,6 +23,7 @@ export const COLUMNS = {
   songs: ["id", "album_id", "title", "track_no", "file_id", "file_unique_id", "duration", "created_at"],
   song_parts: ["song_id", "ext", "parts"],
   users: ["id", "username", "first_name", "last_name", "language_code", "joined_at", "last_seen", "lang"],
+  user_status: ["user_id", "blocked", "unreachable"],
   settings: ["key", "value"],
   downloads: ["user_id", "song_id", "album_id", "source", "kind", "created_at"],
 } as const;

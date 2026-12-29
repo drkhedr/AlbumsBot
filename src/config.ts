@@ -1,3 +1,4 @@
+import type { Broadcast } from "./broadcast.ts";
 import type { Delivery } from "./delivery.ts";
 import type { Maintenance } from "./maintenance.ts";
 
@@ -6,6 +7,7 @@ export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   DELIVERY: DurableObjectNamespace<Delivery>;
+  BROADCAST: DurableObjectNamespace<Broadcast>;
   MAINTENANCE: DurableObjectNamespace<Maintenance>;
   API_LIMITER: RateLimit;
   SEND_LIMITER: RateLimit;
