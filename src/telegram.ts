@@ -14,6 +14,7 @@ export interface Message {
   audio?: FileInfo;
   document?: FileInfo;
   reply_to_message?: Message;
+  media_group_id?: string;
 }
 export interface CallbackQuery { id: string; from: User; data?: string; message?: Message }
 export interface Update { update_id: number; message?: Message; callback_query?: CallbackQuery }

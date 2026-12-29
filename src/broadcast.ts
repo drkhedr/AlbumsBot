@@ -1,0 +1,176 @@
+/** Messages from admins to users: one person, or a broadcast to everyone in the background. */
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "./config.ts";
+import { type Ctx, makeContext, withLang } from "./context.ts";
+import type { Audience } from "./db.ts";
+import { esc, type Lang } from "./i18n.ts";
+import { adm, btn, kb } from "./keyboards.ts";
+import { type Message, retrying, sleep, TelegramError } from "./telegram.ts";
+
+const PER_RUN = 35; // users per run; with the progress messages it stays below the free plan's 50 outgoing requests
+const PACE_MS = 40; // at most 25 a second: Telegram allows about 30, and people keep using the bot meanwhile
+const PROGRESS_MS = 10_000;
+
+export interface Draft { fromChat: number; messageId: number; protect: boolean }
+interface Job extends Draft {
+  id: number; adminId: number; chatId: number; lang: Lang; audience: Audience; total: number; startedAt: string;
+  cursor: number; // the last user tried
+  sent: number; unreachable: number; failed: number;
+  problems: number; // connection problems in a row
+  progressId?: number; progressAt?: number;
+}
+export interface Summary { id: number; audience: Audience; total: number; sent: number; unreachable: number; failed: number; state: "sending" | "done" | "stopped" | "error"; error?: string }
+
+export const broadcaster = (env: Env) => env.BROADCAST.get(env.BROADCAST.idFromName("main"));
+
+/** The user blocked the bot, deleted their account, or never pressed Start. */
+export const isUnreachable = (e: unknown): boolean => e instanceof TelegramError
+  && (e.code === 403 || (e.code === 400 && /chat not found|user not found|PEER_ID_INVALID/i.test(e.message)));
+
+/** Nobody can get this broadcast: the message was deleted, or the bot token stopped working. */
+const isHopeless = (e: unknown): boolean => e instanceof TelegramError
+  && (e.code === 401 || e.code === 404 || /message to copy not found|message can't be copied|MESSAGE_ID_INVALID/i.test(e.message));
+
+/** Songs stay protected like everywhere else in the bot; other messages may be forwarded. */
+export const draftOf = (ctx: Ctx, m: Message): Draft => ({
+  fromChat: m.chat.id, messageId: m.message_id,
+  protect: ctx.cfg.protect && !!(m.audio || m.document?.mime_type?.startsWith("audio/")),
+});
+
+/** Send a copy of a message, without a "forwarded from" line. Works for text, pictures, videos, files… */
+export const copyMessage = (ctx: Ctx, chatId: number, d: Draft): Promise<{ message_id: number }> =>
+  ctx.tg.call("copyMessage", { chat_id: chatId, from_chat_id: d.fromChat, message_id: d.messageId, protect_content: d.protect });
+
+const summary = (j: Job, state: Summary["state"], error?: string): Summary =>
+  ({ id: j.id, audience: j.audience, total: j.total, sent: j.sent, unreachable: j.unreachable, failed: j.failed, state, error });
+
+/** One for the whole bot, so broadcasts go out one after another and share one speed limit. */
+export class Broadcast extends DurableObject<Env> {
+  private async jobs(): Promise<[string, Job][]> {
+    return [...(await this.ctx.storage.list<Job>({ prefix: "job:" }))];
+  }
+
+  /** Queue a broadcast. Asking twice for the same message sends it once. */
+  async start(draft: Draft, to: { adminId: number; chatId: number; lang: Lang; audience: Audience; total: number }): Promise<void> {
+    const mark = `${draft.fromChat}:${draft.messageId}`;
+    if ((await this.ctx.storage.get("last_message")) === mark) return;
+    if ((await this.jobs()).some(([, j]) => `${j.fromChat}:${j.messageId}` === mark)) return;
+    const id = Math.max(Date.now(), ((await this.ctx.storage.get<number>("last_id")) ?? 0) + 1);
+    const job: Job = { ...draft, ...to, id, startedAt: new Date(id).toISOString().slice(0, 19).replace("T", " "),
+      cursor: 0, sent: 0, unreachable: 0, failed: 0, problems: 0 };
+    await this.ctx.storage.put({ last_id: id, last_message: mark, [`job:${String(id).padStart(15, "0")}`]: job });
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  /** Returns false when that broadcast has already ended. */
+  async stop(id: number): Promise<boolean> {
+    if (!(await this.jobs()).some(([, j]) => j.id === id)) return false;
+    await this.ctx.storage.put(`stop:${id}`, true);
+    await this.ctx.storage.setAlarm(Date.now()); // it may be waiting for Telegram
+    return true;
+  }
+
+  async status(): Promise<{ current: Summary | null; queued: number; last: Summary | null }> {
+    const jobs = await this.jobs();
+    return {
+      current: jobs.length ? summary(jobs[0][1], "sending") : null, queued: Math.max(0, jobs.length - 1),
+      last: (await this.ctx.storage.get<Summary>("last")) ?? null,
+    };
+  }
+
+  async alarm(): Promise<void> {
+    const next = (await this.jobs())[0];
+    if (!next) return;
+    let wait: number | null;
+    try {
+      wait = await this.run(...next);
+    } catch (e) { // most likely the database's daily limit
+      console.error("broadcast paused, trying again in 10 minutes", e);
+      wait = 600;
+    }
+    if (wait || (await this.jobs()).length) await this.ctx.storage.setAlarm(Date.now() + (wait ?? 0) * 1000);
+  }
+
+  /** Send to the next users. Returns how many seconds to wait before going on, if any. */
+  private async run(key: string, job: Job): Promise<number | null> {
+    const ctx = withLang(await makeContext(this.env), job.lang);
+    const { storage } = this.ctx;
+    const users = await ctx.db.audiencePage(job.audience, job.adminId, job.startedAt, job.cursor, PER_RUN);
+    await this.showProgress(ctx, job);
+    const unreachable: number[] = [];
+    let state: Summary["state"] = "sending";
+    let error: string | undefined;
+    let wait: number | null = null;
+
+    for (const id of users) {
+      if (await storage.get(`stop:${job.id}`)) { state = "stopped"; break; }
+      const began = Date.now();
+      const before = job.cursor;
+      // Saved before sending: if Cloudflare stops this run here, the user is skipped rather than messaged twice.
+      job.cursor = id;
+      await storage.put(key, job);
+      try {
+        await copyMessage(ctx, id, job);
+        job.sent++;
+        job.problems = 0;
+      } catch (e) {
+        if (e instanceof TelegramError && e.retryAfter) { // too fast; this message was not sent
+          job.cursor = before;
+          wait = e.retryAfter + 1;
+          break;
+        }
+        if (isHopeless(e)) {
+          job.cursor = before;
+          state = "error";
+          error = (e as Error).message;
+          break;
+        }
+        if (isUnreachable(e)) {
+          job.unreachable++;
+          unreachable.push(id);
+        } else {
+          job.failed++;
+          console.warn("broadcast to a user failed:", (e as Error).message);
+          if (!(e instanceof TelegramError) || e.code >= 500) { // Telegram has a problem: pause, longer each time
+            wait = Math.min(30 * 2 ** job.problems++, 600);
+            break;
+          }
+        }
+      }
+      await sleep(Math.max(0, PACE_MS - (Date.now() - began)));
+    }
+    await storage.put(key, job);
+    if (unreachable.length) await ctx.db.markUnreachable(unreachable).catch((e) => console.error("marking users failed", e));
+
+    if (state === "sending" && !wait && users.length < PER_RUN) state = "done";
+    if (state === "sending") return wait;
+    await storage.put("last", summary(job, state, error));
+    await storage.delete([key, `stop:${job.id}`]);
+    await this.report(ctx, job, state, error);
+    return null;
+  }
+
+  private async showProgress(ctx: Ctx, job: Job): Promise<void> {
+    if (Date.now() - (job.progressAt ?? 0) < PROGRESS_MS) return;
+    job.progressAt = Date.now();
+    const text = ctx.t("adm_bc_progress", { done: job.sent + job.unreachable + job.failed, total: job.total });
+    const markup = kb([btn(ctx.t("adm_btn_bc_stop"), adm("bc_stop", "", job.id))]);
+    try {
+      if (job.progressId) {
+        await ctx.tg.call("editMessageText", { chat_id: job.chatId, message_id: job.progressId, text, parse_mode: "HTML", reply_markup: markup });
+      } else job.progressId = (await ctx.tg.message(job.chatId, text, markup)).message_id;
+    } catch (e) {
+      console.warn("broadcast progress:", (e as Error).message);
+    }
+  }
+
+  private async report(ctx: Ctx, job: Job, state: Summary["state"], error = ""): Promise<void> {
+    if (job.progressId) {
+      await ctx.tg.call("editMessageReplyMarkup", { chat_id: job.chatId, message_id: job.progressId, reply_markup: kb() }).catch(() => {});
+    }
+    const title = ctx.t(state === "done" ? "adm_bc_done" : state === "stopped" ? "adm_bc_stopped" : "adm_bc_error", { error: esc(error) });
+    const counts = ctx.t("adm_bc_counts", { sent: job.sent, total: job.total, unreachable: job.unreachable, failed: job.failed });
+    await retrying(() => ctx.tg.message(job.chatId, `${title}\n\n${counts}`))
+      .catch((e) => console.error("broadcast report failed", (e as Error).message));
+  }
+}

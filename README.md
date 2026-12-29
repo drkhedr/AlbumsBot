@@ -20,6 +20,8 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Share links that open the bot on a song or album | ✅ 🔗 buttons | ✅ 🔗 buttons |
 | Search | ✅ type any text or `/search` | ✅ search bar |
 | Admin: statistics | ✅ `/stats` | ✅ dashboard with 14-day chart |
+| Admin: find, view, block and message users (Cloudflare version) | ✅ `/users` | ✅ 👥 Users |
+| Admin: broadcast to all users (Cloudflare version) | ✅ `/broadcast`, any kind of message | ✅ 📣 Broadcast, text |
 | Admin: add artist / album / songs | ✅ guided steps, send or forward audio files | ✅ forms, multi-file upload |
 | Admin: edit / delete | ✅ 🗑 buttons while browsing | ✅ edit and delete |
 | Arabic and English, detected automatically | ✅ `/language` to switch | ✅ ع / EN button, right-to-left layout |
@@ -45,7 +47,7 @@ Notes:
 | Code | `src/` (TypeScript) | `albumsbot/` (Python) |
 | Set up | [Run on Cloudflare](#run-on-cloudflare-no-server) | [Deploy with one line](#2-deploy-with-one-line-ubuntudebian-server) |
 
-Both have the same features, share the Mini App in `webapp/`, and read each other's backup files, so you can move in either direction.
+Both have the same main features (the table above marks what only the Cloudflare version has), share the Mini App in `webapp/`, and read each other's backup files, so you can move in either direction.
 
 ## Run on Cloudflare (no server)
 
@@ -100,6 +102,15 @@ Telegram doesn't let bots download files over 20 MB, which includes many FLAC fi
 - **Songs sent to the bot in chat:** the bot tells you when one is over 20 MB. Run the command again, or open the album in the app, tap **🎧 Large songs** and pick the file.
 
 Until then a large song offers to be sent to the chat instead.
+
+### Users and broadcasts
+
+- **Users:** `/users`, or **👥 Users** in the admin panel or the app, lists everyone who used the bot. Find someone by name, @username or id, then block or message them. Messages come from the bot; replies go to the bot as normal searches, not to you.
+- **Blocking:** a blocked user can't use the bot or the app and gets no broadcasts. A song they already opened in the app can keep playing until its link expires (6 hours at most). Admins can't be blocked.
+- **Broadcasts:** send `/broadcast`, then the message: text, a picture, a video, a file… You get a preview and choose everyone, or only the users who see the bot in Arabic or English. Nothing goes out before that. Audio files are protected like songs (`PROTECT_CONTENT`).
+- Delivery runs in the background at up to 25 messages a second, below Telegram's limit of about 30, and reports progress and the result in your chat. **⏹ Stop** ends it early. Nobody gets a broadcast twice; if Cloudflare interrupts it at the wrong moment, one user may be skipped.
+- People who blocked the bot, deleted their account or never pressed Start are marked 🔕 and skipped until they use the bot again.
+- Blocked users are part of backups. The server version ignores that list.
 
 ### Good to know
 
