@@ -1,11 +1,20 @@
 /** D1 storage for artists, albums, songs, users and download statistics. */
-import { detect, type Lang } from "./i18n.ts";
+import { detect, isLang, type Lang } from "./i18n.ts";
 
 export interface Artist { id: number; name: string; bio: string | null; photo_file_id: string | null; created_at: string; album_count?: number }
 export interface Album { id: number; artist_id: number; title: string; year: number | null; cover_file_id: string | null; created_at: string; artist_name: string; song_count: number }
 export interface Song { id: number; album_id: number; title: string; track_no: number; file_id: string; file_unique_id: string | null; duration: number | null; created_at: string }
 export interface SongInfo extends Song { album_title: string; artist_id: number; artist_name: string; play_ext?: string | null; play_parts?: string | null }
 export interface Donation { id: number; user_id: number; amount: number; charge_id: string; created_at: string; refunded_at: string | null; username?: string | null; first_name?: string | null; last_name?: string | null }
+export interface UserRow {
+  id: number; username: string | null; first_name: string | null; last_name: string | null; language_code: string | null; lang: string | null;
+  joined_at: string; last_seen: string; blocked: number; unreachable: number;
+}
+export type UserFilter = "all" | "blocked";
+/** Who gets a broadcast: everyone, or the users who see the bot in one language. */
+export type Audience = "all" | Lang;
+export const isAudience = (v: unknown): v is Audience => v === "all" || isLang(v);
+export const userName = (u: Pick<UserRow, "id" | "first_name" | "last_name">) => [u.first_name, u.last_name].filter(Boolean).join(" ") || String(u.id);
 export interface Counts { artists: number; albums: number; songs: number; users: number; downloads: number }
 
 /** The same tables as the server version's SQLite file, so backups work in both directions. */
@@ -27,6 +36,10 @@ export const TABLES: Record<string, string> = {
   users: `CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_name TEXT, language_code TEXT,
     joined_at TEXT NOT NULL DEFAULT (datetime('now')), last_seen TEXT NOT NULL DEFAULT (datetime('now')), lang TEXT)`,
+  // Only for users who are blocked by an admin (blocked), or whom the bot can't message, for example because they
+  // blocked it (unreachable). Only used on Cloudflare, but part of backups.
+  user_status: `CREATE TABLE IF NOT EXISTS user_status (
+    user_id INTEGER PRIMARY KEY, blocked INTEGER NOT NULL DEFAULT 0, unreachable INTEGER NOT NULL DEFAULT 0)`,
   // One row per delivered song. kind = 'song' (single) or 'album' (part of "get all").
   downloads: `CREATE TABLE IF NOT EXISTS downloads (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
@@ -54,6 +67,13 @@ const WORKER_TABLES = [
   "CREATE TABLE IF NOT EXISTS admin_state (user_id INTEGER PRIMARY KEY, step TEXT NOT NULL, data TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 ];
+
+const USER_COLUMNS = `u.id, u.username, u.first_name, u.last_name, u.language_code, u.lang, u.joined_at, u.last_seen,
+  COALESCE(st.blocked, 0) AS blocked, COALESCE(st.unreachable, 0) AS unreachable`;
+const USERS = "users u LEFT JOIN user_status st ON st.user_id = u.id";
+/** The same choice as detect() in i18n.ts. */
+const USER_LANG = "CASE WHEN u.lang IN ('en', 'ar') THEN u.lang WHEN lower(u.language_code) LIKE 'ar%' THEN 'ar' ELSE 'en' END";
+const CAN_GET_BROADCASTS = "COALESCE(st.blocked, 0) = 0 AND COALESCE(st.unreachable, 0) = 0";
 
 let schemaReady: Promise<unknown> | null = null; // once per isolate
 
@@ -119,14 +139,17 @@ export class Db {
   }
 
   // ---- users ---------------------------------------------------------------------
-  /** Record a visit; returns the user's saved language. */
-  async touchUser(u: { id: number; username?: string; first_name?: string; last_name?: string; language_code?: string }): Promise<string | null> {
-    const row = await this.one<{ lang: string | null }>(
-      `INSERT INTO users (id, username, first_name, last_name, language_code) VALUES (?, ?, ?, ?, ?)
+  /** Record a visit; returns the user's saved language and whether an admin blocked them. */
+  async touchUser(u: { id: number; username?: string; first_name?: string; last_name?: string; language_code?: string }): Promise<{ lang: string | null; blocked: boolean }> {
+    const row = await this.one<{ lang: string | null; blocked: number | null; unreachable: number | null }>(
+      `INSERT INTO users (id, username, first_name, last_name, language_code) VALUES (?1, ?2, ?3, ?4, ?5)
        ON CONFLICT(id) DO UPDATE SET username = excluded.username, first_name = excluded.first_name,
          last_name = excluded.last_name, language_code = excluded.language_code, last_seen = datetime('now')
-       RETURNING lang`, u.id, u.username ?? null, u.first_name ?? null, u.last_name ?? null, u.language_code ?? null);
-    return row?.lang ?? null;
+       RETURNING lang, (SELECT blocked FROM user_status WHERE user_id = ?1) AS blocked,
+         (SELECT unreachable FROM user_status WHERE user_id = ?1) AS unreachable`, u.id, u.username ?? null, u.first_name ?? null, u.last_name ?? null, u.language_code ?? null);
+    // They're back, so broadcasts can try them again.
+    if (row?.unreachable) await this.run("UPDATE user_status SET unreachable = 0 WHERE user_id = ?", u.id);
+    return { lang: row?.lang ?? null, blocked: !!row?.blocked };
   }
   async userLang(userId: number): Promise<Lang> {
     const u = await this.one<{ language_code: string | null; lang: string | null }>("SELECT language_code, lang FROM users WHERE id = ?", userId);
@@ -134,6 +157,38 @@ export class Db {
   }
   async setUserLang(userId: number, lang: string | null): Promise<void> {
     await this.run("UPDATE users SET lang = ? WHERE id = ?", lang, userId);
+  }
+
+  /** Users, latest visitors first. ``q`` finds part of a name or username, or an exact id. */
+  listUsers({ q = "", filter = "all", limit, offset = 0 }: { q?: string; filter?: UserFilter; limit: number; offset?: number }): Promise<UserRow[]> {
+    return this.all(`SELECT ${USER_COLUMNS} FROM ${USERS}
+      WHERE (?1 = '' OR instr(lower(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), lower(?1))
+          OR instr(lower(COALESCE(u.username, '')), lower(?1)) OR CAST(u.id AS TEXT) = ?1)
+        AND (?2 = 'all' OR st.blocked = 1)
+      ORDER BY u.last_seen DESC, u.id LIMIT ?3 OFFSET ?4`, q.trim().replace(/^@/, ""), filter, limit, offset);
+  }
+  getUser(id: number): Promise<(UserRow & { downloads: number }) | null> {
+    return this.one(`SELECT ${USER_COLUMNS}, (SELECT COUNT(*) FROM downloads WHERE user_id = u.id) AS downloads FROM ${USERS} WHERE u.id = ?`, id);
+  }
+  async setBlocked(id: number, blocked: boolean): Promise<void> {
+    await this.run("INSERT INTO user_status (user_id, blocked) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET blocked = excluded.blocked", id, Number(blocked));
+  }
+  async markUnreachable(ids: number[]): Promise<void> {
+    await this.run(`INSERT INTO user_status (user_id, unreachable) SELECT value, 1 FROM json_each(?) WHERE true
+      ON CONFLICT(user_id) DO UPDATE SET unreachable = 1`, JSON.stringify(ids));
+  }
+
+  // ---- broadcasts ----------------------------------------------------------------
+  /** How many users a broadcast by this admin reaches (the admin has already seen it). */
+  async audienceCounts(adminId: number): Promise<Record<Audience, number>> {
+    const row = await this.one<{ total: number; ar: number }>(`SELECT COUNT(*) AS total, COALESCE(SUM(${USER_LANG} = 'ar'), 0) AS ar
+      FROM ${USERS} WHERE u.id <> ? AND ${CAN_GET_BROADCASTS}`, adminId);
+    return { all: row!.total, ar: row!.ar, en: row!.total - row!.ar };
+  }
+  /** The next users to message, by id. People who joined after the broadcast started are left out. */
+  async audiencePage(audience: Audience, adminId: number, startedAt: string, afterId: number, limit: number): Promise<number[]> {
+    return (await this.all<{ id: number }>(`SELECT u.id FROM ${USERS} WHERE u.id > ?1 AND u.id <> ?2 AND u.joined_at <= ?3
+      AND ${CAN_GET_BROADCASTS} AND (?4 = 'all' OR ${USER_LANG} = ?4) ORDER BY u.id LIMIT ?5`, afterId, adminId, startedAt, audience, limit)).map((r) => r.id);
   }
 
   // ---- artists -------------------------------------------------------------------

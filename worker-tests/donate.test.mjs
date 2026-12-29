@@ -176,3 +176,21 @@ test("backups contain the donations, and an old backup doesn't delete them", asy
   const now = Object.fromEntries((await donations()).map((d) => [d.charge_id, d.refunded_at]));
   assert.deepEqual(now, { c1: before[0].refunded_at, c2: before[1].refunded_at, c3: "2026-02-02 00:00:00" });
 });
+
+test("someone an admin blocked can still get help with a payment, and a late payment is thanked", async () => {
+  const uid = 7700;
+  await paid(uid, 25, "blocked-1");
+  await bot.sql("INSERT INTO user_status (user_id, blocked) VALUES (?, 1)", uid);
+  bot.calls.length = 0;
+  await paid(uid, 30, "blocked-2");
+  assert.match(bot.last("sendMessage").text, /Thank you/);
+  await bot.msg(uid, "/donate");
+  await bot.msg(uid, "hello");
+  assert.equal(bot.of("sendMessage").filter((c) => c.chat_id === uid).length, 1);
+  await bot.msg(uid, "/paysupport");
+  await bot.msg(uid, "Please refund me");
+  assert.ok(bot.of("sendMessage").some((c) => c.chat_id === ADMIN && c.text.includes("Please refund me")));
+  assert.match(bot.last("sendMessage").text, /was sent to the admins/);
+  await bot.msg(uid, "/start");
+  assert.match(bot.last("sendMessage").text, /can't use this bot/);
+});

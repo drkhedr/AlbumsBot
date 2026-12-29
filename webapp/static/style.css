@@ -10,6 +10,13 @@
   --danger: var(--tg-theme-destructive-text-color, #d93a3a);
   --section: var(--tg-theme-section-bg-color, var(--bg));
   --radius: 14px;
+  --top: 0px; --left: 0px; --right: 0px;
+}
+/* Telegram full screen: room for the notch (safe area) plus Telegram's floating buttons (content safe area). */
+.fullscreen {
+  --top: calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px));
+  --left: calc(var(--tg-safe-area-inset-left, 0px) + var(--tg-content-safe-area-inset-left, 0px));
+  --right: calc(var(--tg-safe-area-inset-right, 0px) + var(--tg-content-safe-area-inset-right, 0px));
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg2); color: var(--text);
@@ -17,7 +24,7 @@ html, body { margin: 0; background: var(--bg2); color: var(--text);
 button, input, select, textarea { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 
-.topbar { position: sticky; top: 0; z-index: 5; background: var(--bg2); padding: 10px 12px 6px; }
+.topbar { position: sticky; top: 0; z-index: 5; background: var(--bg2); padding: calc(10px + var(--top)) calc(12px + var(--right)) 6px calc(12px + var(--left)); }
 .tabs { display: flex; gap: 6px; margin-bottom: 8px; background: var(--bg); padding: 4px; border-radius: 12px; }
 .tab { flex: 1; border: 0; background: none; padding: 7px; border-radius: 9px; color: var(--hint); font-weight: 600; }
 .tab.active { background: var(--accent); color: var(--accent-text); }
@@ -26,7 +33,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   font-weight: 700; cursor: pointer; }
 .search input { width: 100%; border: 0; border-radius: 12px; padding: 10px 14px; background: var(--bg); outline: none; }
 
-main { padding: 6px 12px 96px; }
+main { padding: 6px calc(12px + var(--right)) 96px calc(12px + var(--left)); }
 h1 { font-size: 22px; margin: 8px 2px 2px; }
 h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--hint); margin: 18px 6px 8px; }
 .sub { color: var(--hint); margin: 0 2px 10px; }
@@ -92,7 +99,7 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); background: rgba(20,20,20,.9); color: #fff;
   padding: 10px 16px; border-radius: 12px; z-index: 20; max-width: 90vw; text-align: center; }
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: grid; align-items: end; z-index: 15; }
-.sheet { max-height: 85vh; overflow-y: auto; background: var(--bg); border-radius: 18px 18px 0 0; padding: 16px; display: grid; gap: 10px; }
+.sheet { max-height: min(85vh, 100vh - var(--top) - 12px); overflow-y: auto; background: var(--bg); border-radius: 18px 18px 0 0; padding: 16px; display: grid; gap: 10px; }
 .sheet h3 { margin: 0; }
 .item.focus { background: color-mix(in srgb, var(--accent) 14%, var(--section)); }
 .album-head .btn.ghost { background: var(--section); }
@@ -109,7 +116,7 @@ a.btn { text-decoration: none; display: block; }
 .play svg { width: 18px; height: 18px; fill: currentColor; }
 .item.playing .play { background: var(--accent); color: var(--accent-text); }
 .item.playing .name { color: var(--link); font-weight: 600; }
-.player { position: fixed; inset-inline: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 6; padding: 10px 12px 8px;
+.player { position: fixed; left: calc(8px + var(--left)); right: calc(8px + var(--right)); bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 6; padding: 10px 12px 8px;
   background: var(--section); border-radius: 18px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent), 0 8px 28px rgba(0,0,0,.2); }
 .player-row { display: flex; align-items: center; gap: 10px; }
 .player-text { flex: 1; min-width: 0; }
@@ -135,3 +142,24 @@ a.btn { text-decoration: none; display: block; }
 .has-player main { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
 .has-player .toast { bottom: calc(122px + env(safe-area-inset-bottom)); }
 .toast { white-space: pre-line; }
+
+/* admin: users and broadcast */
+.user-tools { display: flex; gap: 8px; margin-bottom: 10px; }
+.user-tools input, .user-tools select { min-width: 0; border: 0; border-radius: 12px; padding: 10px 14px; background: var(--section); color: var(--text); }
+.user-tools input { flex: 1; }
+button.user { width: 100%; border: 0; border-bottom: 1px solid var(--bg2); background: none; text-align: start; cursor: pointer; }
+button.user .name, button.user .hint { display: block; }
+[dir="ltr"] button.user .name, [dir="ltr"] .form h1 { text-align: left; }
+[dir="rtl"] button.user .name, [dir="rtl"] .form h1 { text-align: right; }
+.badge { flex: none; font-size: 12px; font-weight: 600; color: var(--hint); }
+.badge.danger { color: var(--danger); }
+.more { margin-top: 10px; background: var(--section) !important; }
+.form h1 { margin: 0; overflow-wrap: anywhere; }
+.form .sub { margin: 0; }
+.fact { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.fact span { color: var(--hint); }
+.fact a { color: var(--link); }
+#bc-status .form { margin-bottom: 12px; }
+#bc-status progress { width: 100%; accent-color: var(--accent); }
+#bc-confirm { display: grid; gap: 10px; }
+.sub.small { font-size: 13px; margin-top: 8px; }
