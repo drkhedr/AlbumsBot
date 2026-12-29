@@ -1,4 +1,5 @@
 /** The Mini App's JSON API (listener and admin endpoints). */
+import { invoiceLink, MAX_STARS, parseStars } from "../bot/donate.ts";
 import { startKey, defaultStart, fillName, START_KEY, startTemplate } from "../bot/user.ts";
 import { isAdmin } from "../config.ts";
 import { type Ctx, withLang } from "../context.ts";
@@ -119,7 +120,7 @@ async function addSong(r: Req): Promise<unknown> {
 
 const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/me$/, async ({ ctx, user, admin, savedLang }) => (
-    { user, is_admin: admin, can_play: true, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
+    { user, is_admin: admin, can_play: true, can_donate: true, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
   )],
   // Shared with the bot's /language setting.
   ["PUT", /^\/api\/me\/lang$/, async ({ ctx, user, request }) => {
@@ -128,6 +129,11 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     const saved = choice === "auto" ? null : choice;
     await ctx.db.setUserLang(user.id, saved);
     return { lang: detect(user.language_code, saved), lang_choice: choice };
+  }],
+  ["POST", /^\/api\/donate$/, async ({ ctx, request }) => {
+    const stars = parseStars((await readJson(request)).amount);
+    if (!stars) throw new HttpError(400, ctx.t("donate_bad_amount", { max: MAX_STARS }));
+    return { url: await invoiceLink(ctx, stars) };
   }],
   ["GET", /^\/api\/songs\/(\d+)$/, async ({ ctx, id }) => {
     const song = await ctx.db.getSong(id);
