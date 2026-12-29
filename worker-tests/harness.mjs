@@ -19,6 +19,7 @@ export async function startBot(vars = {}) {
   const fileRequests = []; // downloads: {path, range}
   const fail = []; // [(call) => ({status, body}) | undefined]
   let webhook = "";
+  let allowed;
   let menu = { type: "commands" };
   let next = 1;
 
@@ -52,11 +53,13 @@ export async function startBot(vars = {}) {
     const result = {
       getMe: () => ({ id: 1, username: "AlbumsTestBot" }),
       getFile: () => ({ file_path: `documents/${encodeURIComponent(call.file_id)}`, file_size: files[call.file_id]?.length }),
-      setWebhook: () => { webhook = call.url; return true; },
+      setWebhook: () => { webhook = call.url; allowed = call.allowed_updates; return true; },
       deleteWebhook: () => { webhook = ""; return true; },
       setChatMenuButton: () => { menu = call.menu_button; return true; },
       getChatMenuButton: () => menu,
-      getWebhookInfo: () => ({ url: webhook, pending_update_count: 0 }),
+      getWebhookInfo: () => ({ url: webhook, pending_update_count: 0, allowed_updates: allowed }),
+      createInvoiceLink: () => `https://t.me/$inv${n}`,
+      getMyStarBalance: () => ({ amount: 75 }),
       sendAudio: () => ({ ...message, audio: { file_id: `aud${n}`, file_unique_id: `u${n}`, duration: 180 } }),
       sendPhoto: () => ({ ...message, photo: [{ file_id: "small" }, { file_id: `pho${n}` }] }),
       sendMessage: () => message,
@@ -89,6 +92,7 @@ export async function startBot(vars = {}) {
     ranges: false, // whether Telegram's file server answers Range requests
     menu: () => menu,
     setMenu(text, url) { menu = { type: "web_app", text, web_app: { url } }; },
+    setAllowed(list) { allowed = list; },
     /** What the server version does whenever it starts. */
     oldServerStarts() { menu = { type: "web_app", web_app: { url: "https://old.example/app/" } }; webhook = ""; },
     of: (method) => calls.filter((c) => c.method === method),

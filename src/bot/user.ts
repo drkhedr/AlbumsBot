@@ -4,6 +4,7 @@ import { type Ctx, withLang } from "../context.ts";
 import type { Db } from "../db.ts";
 import { sendSongs } from "../delivery.ts";
 import { detect, esc, isLang, type Lang, translator } from "../i18n.ts";
+import { donate, paySupport, sendInvoice, supportMessage, parseStars } from "./donate.ts";
 import { albumsKb, artistsKb, btn, getSong, kb, nav, parsePayload, songsKb, webappButton } from "../keyboards.ts";
 import { type CallbackQuery, type Markup, type Message, TelegramError } from "../telegram.ts";
 
@@ -100,8 +101,10 @@ async function search(ctx: Ctx, m: Message, query: string): Promise<void> {
 }
 
 export async function userMessage(ctx: Ctx, m: Message, command: string | null, args: string): Promise<void> {
+  if (await supportMessage(ctx, m, command)) return;
   switch (command) {
     case "start": {
+      if (args.trim() === "donate") return donate(ctx, m.chat.id);
       const link = parsePayload(args);
       return link ? openLink(ctx, m, ...link) : start(ctx, m);
     }
@@ -114,6 +117,13 @@ export async function userMessage(ctx: Ctx, m: Message, command: string | null, 
         [btn(`${mark("en")}🇬🇧 English`, "lang:en"), btn(`${mark("ar")}🇪🇬 العربية`, "lang:ar")],
         [btn(ctx.t("lang_auto"), "lang:auto")])));
     }
+    case "donate":
+      return donate(ctx, m.chat.id, args);
+    case "support":
+    case "paysupport":
+      return paySupport(ctx, m.from!.id);
+    case "terms":
+      return void (await ctx.tg.message(m.chat.id, ctx.t("terms")));
     case "search":
       return search(ctx, m, args);
     case null:
@@ -165,6 +175,12 @@ export async function userCallback(ctx: Ctx, cb: CallbackQuery, parts: string[])
       if (!songs.length) return void (await answer(ctx, cb, ctx.t("album_empty"), true));
       await answer(ctx, cb, ctx.t("sending_songs", { n: songs.length }));
       return void (await sendSongs(ctx, uid, songs, "bot", "album"));
+    }
+    case "donate": {
+      const stars = parseStars(a);
+      if (stars) await sendInvoice(ctx, cb.message?.chat.id ?? uid, stars);
+      else await donate(ctx, cb.message?.chat.id ?? uid);
+      return void (await answer(ctx, cb));
     }
     case "lang": {
       const choice = isLang(a) ? a : null;
