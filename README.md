@@ -19,6 +19,7 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Protected songs (no forwarding or saving) | ✅ | ✅ |
 | Share links that open the bot on a song or album | ✅ 🔗 buttons | ✅ 🔗 buttons |
 | Search | ✅ type any text or `/search` | ✅ search bar |
+| Donations in Telegram Stars (Cloudflare version) | ✅ `/donate` | ✅ ⭐ button |
 | Admin: statistics | ✅ `/stats` | ✅ dashboard with 14-day chart |
 | Admin: find, view, block and message users (Cloudflare version) | ✅ `/users` | ✅ 👥 Users |
 | Admin: broadcast to all users (Cloudflare version) | ✅ `/broadcast`, any kind of message | ✅ 📣 Broadcast, text |
@@ -36,6 +37,7 @@ Notes:
 - **Playing in the app (Cloudflare version):** the Worker streams the song from Telegram through a signed link that is valid for one song and 6 hours. There is no download button, but the audio does reach the listener's device, so this protects less than a protected chat message: someone with technical skills can save it. The sound stops when the app is closed. Plays aren't counted in the statistics.
 - **Languages:** every user sees the bot and the Mini App in Arabic or English, picked from their Telegram app language (Arabic for any `ar*` code, English otherwise). `/language` in the chat, or the ع / EN button next to the app's search bar, overrides it; choosing **Auto** goes back to detection. The choice is saved per user and shared by the chat and the app. The bot's command menu is translated too.
 - Everything lives in one SQLite file (or a D1 database on Cloudflare). A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
+- **Donations (Cloudflare version):** listeners can support the bot with Telegram Stars, with preset amounts or their own (`/donate 75`, up to 10,000). Donations are voluntary and unlock nothing. `/terms` shows the terms. `/paysupport`, which Telegram requires, passes the listener's message to the admins, who can answer from the bot. Admins get a message for every donation, and **⭐ Donations** in the admin panel shows the totals, the bot's Star balance and the latest donations, with refunds. Payments are part of backups, and restoring an older backup never deletes them. Telegram asks owners of bots that take payments to turn on two-step verification.
 - Statistics: total, new and active users, songs delivered (via chat vs. app), full-album requests, top songs, top albums, recent users, and downloads per day.
 
 ## Two ways to run it

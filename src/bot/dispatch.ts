@@ -4,19 +4,30 @@ import { type Ctx, withLang } from "../context.ts";
 import { detect } from "../i18n.ts";
 import { TelegramError, type Update } from "../telegram.ts";
 import { adminCallback, adminMessage } from "./admin.ts";
+import { checkPayment, paymentHelp, recordPayment, thank } from "./donate.ts";
 import { answer, userCallback, userMessage } from "./user.ts";
 
 export async function handleUpdate(base: Ctx, update: Update): Promise<void> {
-  const { message: m, callback_query: cb } = update;
+  const { message: m, callback_query: cb, pre_checkout_query: pay } = update;
+  if (pay) return checkPayment(base, pay);
+  const payment = m?.successful_payment || m?.refunded_payment;
+  // Outside the try below: when a payment can't be saved, Telegram has to send it again.
+  const stars = payment ? await recordPayment(base, m) : null;
   const from = m?.from ?? cb?.from;
   if (!from || from.is_bot) return;
   let ctx = withLang(base, detect(from.language_code));
   try {
     const known = await base.db.touchUser(from);
     ctx = withLang(base, detect(from.language_code, known.lang));
-    if (known.blocked && !isAdmin(ctx.cfg, from.id)) { // only /start and buttons get an answer
+    if (payment) {
+      if (stars) await thank(ctx, m!, stars);
+      return;
+    }
+    if (known.blocked && !isAdmin(ctx.cfg, from.id)) { // only buttons, /start and questions about payments get an answer
       if (cb) await answer(ctx, cb, ctx.t("err_blocked"), true);
-      else if (m?.chat.type === "private" && m.text?.startsWith("/start")) await ctx.tg.message(m.chat.id, ctx.t("err_blocked"));
+      else if (m?.chat.type === "private" && !(await paymentHelp(ctx, m)) && m.text?.startsWith("/start")) {
+        await ctx.tg.message(m.chat.id, ctx.t("err_blocked"));
+      }
       return;
     }
     if (cb) {

@@ -13,13 +13,16 @@ export const WEBHOOK_PATH = "/telegram/webhook";
     connected before addresses were recorded). */
 export const CONNECTED = "connected";
 
+/** Without pre_checkout_query Telegram cancels every payment. */
+const UPDATES = ["message", "callback_query", "pre_checkout_query"];
+
 /** Make Telegram send updates to ``origin`` and open the Mini App there. */
 async function connect(ctx: Ctx, origin: string): Promise<void> {
   await setCommands(ctx);
   await setMenuButton(ctx, origin);
   const secret_token = await webhookSecret(ctx.cfg.token);
   await retrying(() => ctx.tg.call("setWebhook", {
-    url: origin + WEBHOOK_PATH, secret_token, allowed_updates: ["message", "callback_query"], drop_pending_updates: false,
+    url: origin + WEBHOOK_PATH, secret_token, allowed_updates: UPDATES, drop_pending_updates: false,
   }));
 }
 
@@ -30,8 +33,10 @@ async function connect(ctx: Ctx, origin: string): Promise<void> {
 export async function keepConnected(ctx: Ctx): Promise<void> {
   const origin = await ctx.db.getState(CONNECTED);
   if (!origin?.startsWith("https://")) return;
-  const info = await ctx.tg.call<{ url: string }>("getWebhookInfo");
+  const info = await ctx.tg.call<{ url: string; allowed_updates?: string[] }>("getWebhookInfo");
   if (info.url === origin + WEBHOOK_PATH) {
+    // Connected by an older version: ask for the kinds of updates added since, and refresh the command menus.
+    if (UPDATES.some((u) => !info.allowed_updates?.includes(u))) return connect(ctx, origin);
     const menu = await ctx.tg.call<MenuButton>("getChatMenuButton");
     if (menu.text !== MENU_TEXT || menu.web_app?.url !== `${origin}/app/`) await setMenuButton(ctx, origin);
     // An update of the bot can bring new commands.
@@ -79,7 +84,7 @@ async function setMenuButton(ctx: Ctx, origin: string): Promise<void> {
   await retrying(() => ctx.tg.call("setChatMenuButton", { menu_button: { type: "web_app", text: MENU_TEXT, web_app: { url: `${origin}/app/` } } }));
 }
 
-const COMMANDS = ["start", "search", "language", "help"] as const;
+const COMMANDS = ["start", "search", "donate", "language", "help", "paysupport"] as const;
 const ADMIN_COMMANDS = [...COMMANDS, "admin", "stats", "users", "broadcast", "backup", "restore", "setup", "cancel"] as const;
 /** State key: the commands and admins the menus were last made for. */
 const COMMANDS_SET = "commands_set";

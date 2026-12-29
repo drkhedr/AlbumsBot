@@ -3,8 +3,11 @@
 export interface User { id: number; is_bot?: boolean; first_name?: string; last_name?: string; username?: string; language_code?: string }
 export interface Entity { type: string; offset: number; length: number; url?: string; user?: User; language?: string; custom_emoji_id?: string }
 export interface FileInfo { file_id: string; file_unique_id?: string; file_name?: string; file_size?: number; mime_type?: string; duration?: number; title?: string }
+export interface Payment { currency: string; total_amount: number; invoice_payload: string; telegram_payment_charge_id: string }
+export interface PreCheckoutQuery { id: string; from: User; currency: string; total_amount: number; invoice_payload: string }
 export interface Message {
   message_id: number;
+  date?: number;
   chat: { id: number; type: string };
   from?: User;
   text?: string;
@@ -14,10 +17,12 @@ export interface Message {
   audio?: FileInfo;
   document?: FileInfo;
   reply_to_message?: Message;
+  successful_payment?: Payment;
+  refunded_payment?: Payment;
   media_group_id?: string;
 }
 export interface CallbackQuery { id: string; from: User; data?: string; message?: Message }
-export interface Update { update_id: number; message?: Message; callback_query?: CallbackQuery }
+export interface Update { update_id: number; message?: Message; callback_query?: CallbackQuery; pre_checkout_query?: PreCheckoutQuery }
 export interface Button { text: string; callback_data?: string; url?: string; web_app?: { url: string } }
 export interface Markup { inline_keyboard: Button[][] }
 

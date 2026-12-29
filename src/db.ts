@@ -5,6 +5,7 @@ export interface Artist { id: number; name: string; bio: string | null; photo_fi
 export interface Album { id: number; artist_id: number; title: string; year: number | null; cover_file_id: string | null; created_at: string; artist_name: string; song_count: number }
 export interface Song { id: number; album_id: number; title: string; track_no: number; file_id: string; file_unique_id: string | null; duration: number | null; created_at: string }
 export interface SongInfo extends Song { album_title: string; artist_id: number; artist_name: string; play_ext?: string | null; play_parts?: string | null }
+export interface Donation { id: number; user_id: number; amount: number; charge_id: string; created_at: string; refunded_at: string | null; username?: string | null; first_name?: string | null; last_name?: string | null }
 export interface UserRow {
   id: number; username: string | null; first_name: string | null; last_name: string | null; language_code: string | null; lang: string | null;
   joined_at: string; last_seen: string; blocked: number; unreachable: number;
@@ -44,6 +45,11 @@ export const TABLES: Record<string, string> = {
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
     song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL, album_id INTEGER REFERENCES albums(id) ON DELETE SET NULL,
     source TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  // Donations in Telegram Stars. charge_id is Telegram's payment id, needed for a refund. Only used on
+  // Cloudflare, but part of backups.
+  donations: `CREATE TABLE IF NOT EXISTS donations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, amount INTEGER NOT NULL, charge_id TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), refunded_at TEXT)`,
   // Admin-editable settings (e.g. the /start message) and the last backup time.
   settings: "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 };
@@ -268,6 +274,32 @@ export class Db {
         WHERE instr(lower(s.title), lower(?)) ORDER BY s.title LIMIT ?`).bind(q, limit),
     ]);
     return { artists: artists.results as Artist[], albums: albums.results as Album[], songs: songs.results as SongInfo[] };
+  }
+
+  // ---- donations ---------------------------------------------------------------------
+  /** Record a payment. Returns false if it's already there, since Telegram can deliver an update twice. */
+  async addDonation(userId: number, amount: number, chargeId: string, at: number): Promise<boolean> {
+    const r = await this.run(`INSERT INTO donations (user_id, amount, charge_id, created_at) VALUES (?, ?, ?, datetime(?, 'unixepoch'))
+      ON CONFLICT(charge_id) DO NOTHING`, userId, amount, chargeId, at);
+    return r.meta.changes > 0;
+  }
+  async markRefunded(chargeId: string): Promise<void> {
+    await this.run("UPDATE donations SET refunded_at = datetime('now') WHERE charge_id = ? AND refunded_at IS NULL", chargeId);
+  }
+  getDonation(id: number): Promise<Donation | null> {
+    return this.one(`SELECT d.*, u.username, u.first_name, u.last_name FROM donations d LEFT JOIN users u ON u.id = d.user_id WHERE d.id = ?`, id);
+  }
+  listDonations(limit: number, offset: number): Promise<Donation[]> {
+    return this.all(`SELECT d.*, u.username, u.first_name, u.last_name FROM donations d LEFT JOIN users u ON u.id = d.user_id
+      ORDER BY d.id DESC LIMIT ? OFFSET ?`, limit, offset);
+  }
+  userDonations(userId: number, limit: number): Promise<Donation[]> {
+    return this.all("SELECT * FROM donations WHERE user_id = ? ORDER BY id DESC LIMIT ?", userId, limit);
+  }
+  /** Refunded donations don't count. */
+  async donationTotals(): Promise<{ total: number; count: number; donors: number; last_30d: number }> {
+    return (await this.one(`SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count, COUNT(DISTINCT user_id) AS donors,
+      COALESCE(SUM(CASE WHEN created_at >= ? THEN amount END), 0) AS last_30d FROM donations WHERE refunded_at IS NULL`, ago(30)))!;
   }
 
   // ---- stats -------------------------------------------------------------------------
