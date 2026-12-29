@@ -1,11 +1,12 @@
 /** The Mini App's JSON API (listener and admin endpoints). */
 import { invoiceLink, MAX_STARS, parseStars } from "../bot/donate.ts";
 import { startKey, defaultStart, fillName, START_KEY, startTemplate } from "../bot/user.ts";
+import { broadcaster, isUnreachable } from "../broadcast.ts";
 import { isAdmin } from "../config.ts";
 import { type Ctx, withLang } from "../context.ts";
-import type { Album, Artist, Song } from "../db.ts";
+import { type Album, type Artist, isAudience, type Song } from "../db.ts";
 import { sendSongs } from "../delivery.ts";
-import { detect, isLang, LANGS } from "../i18n.ts";
+import { detect, esc, isLang, LANGS } from "../i18n.ts";
 import { LAST_BACKUP_KEY } from "../maintenance.ts";
 import { type Message, TelegramError } from "../telegram.ts";
 import { AuthError, safeEqual, signPath, validateInitData, type WebUser } from "./auth.ts";
@@ -15,6 +16,8 @@ import { addPiece, largeSongs, play, setPieces, withPlayUrls } from "./play.ts";
 const MAX_UPLOAD = 50 * 1024 * 1024; // Bot API upload limit
 const MAX_PHOTO = 10 * 1024 * 1024; // Telegram's limit for photos
 const MAX_SONGS = 200;
+const MAX_TEXT = 4000; // Telegram allows 4096 characters in a message
+const USERS_PAGE = 30;
 const MAX_JSON = 64 * 1024;
 
 interface Req { ctx: Ctx; user: WebUser; savedLang: string | null; admin: boolean; request: Request; url: URL; id: number }
@@ -78,6 +81,13 @@ function required(value: string | undefined, message: string): string {
   return value.slice(0, 200);
 }
 
+function messageText(raw: unknown): string {
+  const text = String(raw ?? "").trim();
+  if (!text) throw new HttpError(400, "Write a message first");
+  if (text.length > MAX_TEXT) throw new HttpError(400, `The message is too long (max ${MAX_TEXT} characters)`);
+  return text;
+}
+
 // ---- uploads to Telegram -------------------------------------------------------------------
 
 const storageChat = ({ ctx, user }: Req) => ctx.cfg.storageChatId ?? user.id;
@@ -120,7 +130,7 @@ async function addSong(r: Req): Promise<unknown> {
 
 const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/me$/, async ({ ctx, user, admin, savedLang }) => (
-    { user, is_admin: admin, can_play: true, can_donate: true, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
+    { user, is_admin: admin, can_play: true, can_message: true, can_donate: true, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
   )],
   // Shared with the bot's /language setting.
   ["PUT", /^\/api\/me\/lang$/, async ({ ctx, user, request }) => {
@@ -214,6 +224,64 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     if (!(await ctx.env.MAINTENANCE.get(ctx.env.MAINTENANCE.idFromName("main")).backup([user.id]))) throw new HttpError(403, ctx.t("err_start_bot"));
     return { ok: true };
   }],
+  ["GET", /^\/api\/admin\/users$/, async ({ ctx, url }) => {
+    const p = url.searchParams;
+    const offset = Math.max(0, int(p.get("offset") ?? 0, "offset"));
+    const users = await ctx.db.listUsers({ q: (p.get("q") ?? "").slice(0, 100), filter: p.get("filter") === "blocked" ? "blocked" : "all", limit: USERS_PAGE + 1, offset });
+    return { users: users.slice(0, USERS_PAGE), next: users.length > USERS_PAGE ? offset + USERS_PAGE : null };
+  }],
+  ["GET", /^\/api\/admin\/users\/(\d+)$/, async ({ ctx, id }) => {
+    const user = await ctx.db.getUser(id);
+    if (!user) throw new HttpError(404, ctx.t("adm_user_gone"));
+    return { ...user, is_admin: isAdmin(ctx.cfg, id) };
+  }],
+  ["PUT", /^\/api\/admin\/users\/(\d+)\/blocked$/, async ({ ctx, id, request }) => {
+    const { blocked } = await readJson(request);
+    if (typeof blocked !== "boolean") throw new HttpError(400, "blocked must be true or false");
+    if (isAdmin(ctx.cfg, id)) throw new HttpError(400, ctx.t("adm_status_admin"));
+    if (!(await ctx.db.getUser(id))) throw new HttpError(404, ctx.t("adm_user_gone"));
+    await ctx.db.setBlocked(id, blocked);
+    return { ok: true };
+  }],
+  ["POST", /^\/api\/admin\/users\/(\d+)\/message$/, async ({ ctx, id, request }) => {
+    const text = messageText((await readJson(request)).text);
+    if (!(await ctx.db.getUser(id))) throw new HttpError(404, ctx.t("adm_user_gone"));
+    try {
+      await ctx.tg.message(id, esc(text));
+    } catch (e) {
+      if (!isUnreachable(e)) throw e;
+      await ctx.db.markUnreachable([id]);
+      throw new HttpError(409, ctx.t("adm_user_unreachable"));
+    }
+    return { ok: true };
+  }],
+  ["GET", /^\/api\/admin\/broadcast$/, async ({ ctx, user }) => (
+    { audience: await ctx.db.audienceCounts(user.id), ...(await broadcaster(ctx.env).status()) }
+  )],
+  ["GET", /^\/api\/admin\/broadcast\/status$/, ({ ctx }) => broadcaster(ctx.env).status()],
+  // The message goes to the admin's own chat first. Users then get copies of exactly that message.
+  ["POST", /^\/api\/admin\/broadcast\/preview$/, async ({ ctx, user, request }) => {
+    const text = messageText((await readJson(request)).text);
+    try {
+      return { message_id: (await ctx.tg.message(user.id, text)).message_id };
+    } catch (e) {
+      if (e instanceof TelegramError && e.code === 400) throw new HttpError(400, ctx.t("adm_bad_html", { error: e.message }));
+      throw e;
+    }
+  }],
+  ["POST", /^\/api\/admin\/broadcast$/, async ({ ctx, user, request }) => {
+    const body = await readJson(request);
+    const messageId = int(body.message_id, "message_id");
+    if (!isAudience(body.audience)) throw new HttpError(400, "audience must be all, ar or en");
+    const total = (await ctx.db.audienceCounts(user.id))[body.audience];
+    if (!total) throw new HttpError(400, ctx.t("adm_bc_nobody"));
+    await broadcaster(ctx.env).start({ fromChat: user.id, messageId, protect: false },
+      { adminId: user.id, chatId: user.id, lang: ctx.lang, audience: body.audience, total });
+    return { ok: true };
+  }],
+  ["POST", /^\/api\/admin\/broadcast\/stop$/, async ({ ctx, request }) => (
+    { ok: await broadcaster(ctx.env).stop(int((await readJson(request)).id, "id")) }
+  )],
   ["POST", /^\/api\/admin\/artists$/, async (r) => {
     const { fields, photo } = await readForm(r.request);
     const name = required(fields.name, "Name is required");
@@ -304,8 +372,9 @@ export async function handleApi(base: Ctx, request: Request, url: URL, exec: Exe
   if (path.startsWith("/api/admin/") && !admin) throw new HttpError(403, "Admins only");
   if (!admin && Number(request.headers.get("Content-Length") ?? 0) > MAX_JSON) throw new HttpError(413, "Request too large");
 
-  const saved = await base.db.touchUser(user);
+  const { lang: saved, blocked } = await base.db.touchUser(user);
   const ctx = withLang(base, detect(user.language_code, saved));
+  if (blocked && !admin) throw new HttpError(403, ctx.t("err_blocked"), "blocked");
   for (const [method, pattern, handler] of routes) {
     const m = method === request.method && pattern.exec(path);
     if (!m) continue;

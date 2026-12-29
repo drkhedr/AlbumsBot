@@ -112,6 +112,15 @@ export async function supportMessage(ctx: Ctx, m: Message, command: string | nul
   return true;
 }
 
+/** Payment questions of people an admin blocked, who may have donated before. Returns true if this was one. */
+export async function paymentHelp(ctx: Ctx, m: Message): Promise<boolean> {
+  const command = /^\/(\w+)/.exec(m.text ?? "")?.[1].toLowerCase() ?? null;
+  if (command === "paysupport" || command === "support") await paySupport(ctx, m.from!.id);
+  else if (command === "terms") await ctx.tg.message(m.chat.id, ctx.t("terms"));
+  else return supportMessage(ctx, m, command);
+  return true;
+}
+
 /** An admin's answer to a /paysupport message. */
 export async function replyToSupport(ctx: Ctx, chat: number, uid: number, text: string): Promise<void> {
   const t = translator(await ctx.db.userLang(uid));

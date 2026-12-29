@@ -19,6 +19,7 @@ export interface Message {
   reply_to_message?: Message;
   successful_payment?: Payment;
   refunded_payment?: Payment;
+  media_group_id?: string;
 }
 export interface CallbackQuery { id: string; from: User; data?: string; message?: Message }
 export interface Update { update_id: number; message?: Message; callback_query?: CallbackQuery; pre_checkout_query?: PreCheckoutQuery }
