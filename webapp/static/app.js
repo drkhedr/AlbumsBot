@@ -11,7 +11,7 @@
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   const state = {
-    me: null, isAdmin: false, canPlay: false, botUsername: null, focusSong: null, tab: "library",
+    me: null, isAdmin: false, canPlay: false, canMessage: false, botUsername: null, focusSong: null, tab: "library",
     stack: [],             // navigation history of {name, params}
     selSongs: new Set(),   // selected song ids (album view)
     selAlbums: new Set(),  // selected album ids (artist view)
@@ -355,7 +355,8 @@
   }
 
   // ---- Admin ----------------------------------------------------------------------------
-  const adminState = { section: "stats", artistId: null, albumId: null };
+  const adminState = { section: "stats", artistId: null, albumId: null, userQuery: "", userFilter: "all", broadcastText: "" };
+  const userName = (u) => [u.first_name, u.last_name].filter(Boolean).join(" ") || String(u.id);
 
   async function editSong(s) {
     const fd = await modalForm(T("edit_song"), [
@@ -380,7 +381,10 @@
   }
 
   async function renderAdmin() {
-    const sections = { stats: T("sec_stats"), artist: T("sec_artist"), album: T("sec_album"), songs: T("sec_songs"),
+    clearTimeout(pollTimer);
+    const sections = { stats: T("sec_stats"),
+      ...(state.canMessage ? { users: T("sec_users"), broadcast: T("sec_broadcast") } : {}), // not in the server version
+      artist: T("sec_artist"), album: T("sec_album"), songs: T("sec_songs"),
       manage: T("sec_manage"), settings: T("sec_settings") };
     view.innerHTML = `<div class="segmented">${Object.entries(sections).map(([k, v]) =>
       `<button data-sec="${k}" class="${adminState.section === k ? "active" : ""}">${v}</button>`).join("")}</div><div id="admin-body"></div>`;
@@ -388,7 +392,7 @@
     const body = $("#admin-body");
     body.innerHTML = `<div class="empty">${T("loading")}</div>`;
     try {
-      await { stats: adminStats, artist: adminArtist, album: adminAlbum, songs: adminSongs, manage: adminManage, settings: adminSettings }[adminState.section](body);
+      await { stats: adminStats, users: adminUsers, broadcast: adminBroadcast, artist: adminArtist, album: adminAlbum, songs: adminSongs, manage: adminManage, settings: adminSettings }[adminState.section](body);
     } catch (e) { if (!e.session) body.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`; }
   }
 
@@ -415,6 +419,154 @@
       <h2>${T("top_albums")}</h2>${top(s.top_albums, (r) => `${esc(r.title)} <span class="hint">· ${esc(r.artist_name)}</span>`)}
       <h2>${T("recent_users")}</h2><div class="list">${s.recent_users.map((u) => `<div class="item"><div class="grow"><div class="name">${name(u)}</div>
         <div class="hint">${T("joined", { d: esc(u.joined_at.slice(0, 10)), s: esc(u.last_seen.slice(0, 16)) })}</div></div><b>${u.downloads}</b></div>`).join("") || `<div class="empty">${T("no_users")}</div>`}</div>`;
+  }
+
+  // ---- Admin: users ----
+  async function adminUsers(body) {
+    body.innerHTML = `<div class="user-tools"><input id="user-q" type="search" placeholder="${esc(T("user_search"))}" aria-label="${esc(T("user_search"))}" value="${esc(adminState.userQuery)}" autocomplete="off">
+      <select id="user-filter" aria-label="${esc(T("user_filter"))}">${["all", "blocked"].map((f) => `<option value="${f}" ${f === adminState.userFilter ? "selected" : ""}>${T("users_" + f)}</option>`).join("")}</select></div>
+      <div id="user-list"></div>`;
+    const list = $("#user-list");
+    let latest = 0; // answers to older searches are ignored
+    async function load(offset = 0) {
+      const mine = ++latest;
+      const q = new URLSearchParams({ q: adminState.userQuery, filter: adminState.userFilter, offset });
+      const r = await api(`/api/admin/users?${q}`);
+      if (mine !== latest || !list.isConnected) return;
+      $("#user-more")?.remove();
+      if (!offset) list.innerHTML = r.users.length ? `<div class="list"></div>` : `<div class="empty">${T("no_users_found")}</div>`;
+      $(".list", list)?.insertAdjacentHTML("beforeend", r.users.map((u) => `<button class="item user" data-user="${u.id}">
+        <span class="grow"><span class="name" dir="auto">${esc(userName(u))}</span>
+        <span class="hint">${u.username ? `<bdi>@${esc(u.username)}</bdi> · ` : ""}${T("last_seen", { s: `<bdi>${esc(u.last_seen.slice(0, 10))}</bdi>` })}</span></span>
+        ${u.blocked ? `<span class="badge danger">${T("badge_blocked")}</span>` : u.unreachable ? `<span class="badge">${T("badge_unreachable")}</span>` : ""}</button>`).join(""));
+      if (r.next) {
+        list.insertAdjacentHTML("beforeend", `<button class="btn ghost block more" id="user-more">${T("show_more")}</button>`);
+        $("#user-more").onclick = (e) => { e.target.disabled = true; load(r.next).catch((err) => { toast(err.message); e.target.disabled = false; }); };
+      }
+    }
+    list.onclick = (e) => {
+      const row = e.target.closest("[data-user]");
+      if (row) { haptic(); openUser(body, +row.dataset.user); }
+    };
+    let timer;
+    $("#user-q").oninput = (e) => {
+      adminState.userQuery = e.target.value.trim();
+      clearTimeout(timer);
+      timer = setTimeout(() => load().catch((err) => toast(err.message)), 300);
+    };
+    $("#user-filter").onchange = (e) => { adminState.userFilter = e.target.value; load().catch((err) => toast(err.message)); };
+    await load();
+  }
+
+  async function openUser(body, id) {
+    let u;
+    try { u = await api(`/api/admin/users/${id}`); } catch (e) { return toast(e.message); }
+    const row = (label, value) => `<div class="fact"><span>${label}</span><bdi>${value}</bdi></div>`;
+    const status = u.is_admin ? "status_admin" : u.blocked ? "status_blocked" : u.unreachable ? "status_unreachable" : "status_ok";
+    body.innerHTML = `<button class="crumbs" id="users-back">${T("back_users")}</button>
+      <div class="form"><h1 dir="auto">${esc(userName(u))}</h1>
+        <div>${row(T("username"), u.username ? `<a href="https://t.me/${encodeURIComponent(u.username)}" id="user-link">@${esc(u.username)}</a>` : "–")}
+        ${row(T("user_id"), u.id)}${row(T("joined_on"), esc(u.joined_at.slice(0, 10)))}${row(T("last_seen_on"), `${esc(u.last_seen.slice(0, 16))} UTC`)}
+        ${row(T("songs_received"), u.downloads)}</div>
+        <p class="sub">${T(status)}</p>
+        ${u.is_admin ? "" : `<button class="btn ${u.blocked ? "ghost" : "danger"}" id="user-block">${T(u.blocked ? "unblock" : "block")}</button>`}</div>
+      <form class="form" id="user-form" style="margin-top:12px">
+        <label>${T("message_label")}<textarea name="text" rows="4" maxlength="4000" dir="auto" required></textarea></label>
+        <button class="btn">${T("send_message")}</button></form>`;
+    window.scrollTo(0, 0);
+    $("#users-back").onclick = () => renderAdmin();
+    $("#user-link")?.addEventListener("click", (e) => {
+      if (tg?.openTelegramLink && tg.initData) { e.preventDefault(); tg.openTelegramLink(e.currentTarget.href); }
+    });
+    $("#user-block")?.addEventListener("click", async (e) => {
+      if (!u.blocked && !(await confirmBox(T("confirm_block", { name: userName(u) })))) return;
+      e.target.disabled = true;
+      try {
+        await api(`/api/admin/users/${id}/blocked`, { method: "PUT", body: { blocked: !u.blocked } });
+        toast(T(u.blocked ? "unblocked" : "blocked")); openUser(body, id);
+      } catch (err) { toast(err.message); e.target.disabled = false; }
+    });
+    $("#user-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const form = e.target; const btn = form.querySelector("button"); btn.disabled = true;
+      try {
+        await api(`/api/admin/users/${id}/message`, { method: "POST", body: { text: form.text.value } });
+        notify("success"); toast(T("message_sent")); form.reset();
+      } catch (err) { notify("error"); toast(err.message); }
+      btn.disabled = false;
+    };
+  }
+
+  // ---- Admin: broadcast ----
+  let pollTimer;
+  const POLL_MS = 5000;
+
+  async function adminBroadcast(body) {
+    const st = await api("/api/admin/broadcast");
+    const n = st.audience;
+    body.innerHTML = `<div id="bc-status"></div>
+      <form class="form" id="bc-form">
+        <label>${T("bc_message")}<textarea name="text" rows="6" maxlength="4000" dir="auto" required>${esc(adminState.broadcastText)}</textarea></label>
+        <label>${T("bc_audience")}<select name="audience"><option value="all">${T("bc_all", { n: n.all })}</option>
+          <option value="ar" ${n.ar ? "" : "disabled"}>${T("bc_ar", { n: n.ar })}</option><option value="en" ${n.en ? "" : "disabled"}>${T("bc_en", { n: n.en })}</option></select></label>
+        <button class="btn" ${n.all ? "" : "disabled"}>${T("bc_preview")}</button>
+        <div id="bc-confirm" hidden><p class="sub">${T("bc_check")}</p>
+          <button type="button" class="btn block" id="bc-send"></button></div></form>
+      <p class="sub small">${T("bc_help")}</p>`;
+    showBroadcast(st);
+    const form = $("#bc-form");
+    const [text, audience, confirm, sendBtn] = [form.elements.text, form.elements.audience, $("#bc-confirm"), $("#bc-send")];
+    let preview = null; // the previewed message in the admin's chat; any change to the text needs a new one
+    text.oninput = () => { adminState.broadcastText = text.value; preview = null; confirm.hidden = true; };
+    const label = () => { sendBtn.textContent = T("bc_send", { n: n[audience.value] }); };
+    audience.onchange = label; label();
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector("button"); btn.disabled = true;
+      const sent = text.value;
+      try {
+        const r = await api("/api/admin/broadcast/preview", { method: "POST", body: { text: sent } });
+        if (text.value === sent) { preview = r.message_id; confirm.hidden = false; confirm.scrollIntoView({ block: "nearest" }); }
+        toast(T("bc_preview_sent"));
+      } catch (err) { notify("error"); toast(err.message); }
+      btn.disabled = false;
+    };
+    sendBtn.onclick = async () => {
+      if (!preview) return;
+      if (!(await confirmBox(T("bc_confirm", { n: n[audience.value] })))) return;
+      sendBtn.disabled = true;
+      try {
+        await api("/api/admin/broadcast", { method: "POST", body: { message_id: preview, audience: audience.value } });
+        notify("success"); adminState.broadcastText = ""; toast(T("bc_started")); renderAdmin();
+      } catch (err) { notify("error"); toast(err.message); sendBtn.disabled = false; }
+    };
+  }
+
+  /** The running broadcast, kept up to date while this section is open, or the result of the last one. */
+  function showBroadcast(st) {
+    const box = $("#bc-status");
+    if (!box) return;
+    const b = st.current || st.last;
+    if (!b) return;
+    const done = b.sent + b.unreachable + b.failed;
+    box.innerHTML = `<div class="form"><b>${T("bc_state_" + b.state)}</b>
+      ${st.current ? `<progress max="${Math.max(1, b.total)}" value="${done}"></progress>` : ""}
+      <div>${T("bc_counts", b)}</div>${b.error ? `<div class="sub" dir="auto">${esc(b.error)}</div>` : ""}
+      ${st.queued ? `<div class="sub">${T("bc_queued", { n: st.queued })}</div>` : ""}
+      ${st.current ? `<button class="btn danger" id="bc-stop">${T("bc_stop")}</button>` : ""}</div>`;
+    $("#bc-stop")?.addEventListener("click", async (e) => {
+      if (!(await confirmBox(T("bc_confirm_stop")))) return;
+      e.target.disabled = true;
+      try { await api("/api/admin/broadcast/stop", { method: "POST", body: { id: b.id } }); } catch (err) { toast(err.message); }
+    });
+    if (st.current) poll();
+  }
+  function poll() {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      if (!$("#bc-status")) return; // another section or tab is open now
+      try { showBroadcast(await api("/api/admin/broadcast/status")); } catch (e) { if (!e.session) poll(); }
+    }, POLL_MS);
   }
 
   async function adminArtist(body) {
@@ -598,7 +750,7 @@
     tg?.BackButton?.onClick(back);
     try {
       const me = await api("/api/me");
-      state.me = me.user; state.isAdmin = me.is_admin; state.canPlay = !!me.can_play; state.botUsername = me.bot_username;
+      state.me = me.user; state.isAdmin = me.is_admin; state.canPlay = !!me.can_play; state.canMessage = !!me.can_message; state.botUsername = me.bot_username;
       if (me.lang) { I18N.set(me.lang); applyStaticTexts(); }
     } catch (e) {
       if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`;

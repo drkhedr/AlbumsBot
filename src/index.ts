@@ -10,6 +10,7 @@ import { safeEqual, webhookSecret } from "./web/auth.ts";
 import { handleApi } from "./web/api.ts";
 import { HttpError, json, secured } from "./web/http.ts";
 
+export { Broadcast } from "./broadcast.ts";
 export { Delivery } from "./delivery.ts";
 export { Maintenance } from "./maintenance.ts";
 
