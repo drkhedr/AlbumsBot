@@ -743,8 +743,23 @@
     }, 300);
   });
 
+  // Phones only: on a computer, full screen would take over the whole monitor. Telegram older than 8.0
+  // can't do it and stays at the expanded height. style.css keeps the page clear of the notch and Telegram's buttons.
+  function openFullscreen() {
+    if (!["ios", "android", "android_x"].includes(tg?.platform) || !tg.isVersionAtLeast("8.0")) return;
+    const sync = () => document.documentElement.classList.toggle("fullscreen", !!tg.isFullscreen);
+    tg.onEvent("fullscreenChanged", sync);
+    tg.onEvent("fullscreenFailed", sync); // "already full screen" arrives as a failure
+    sync();
+    try {
+      tg.setHeaderColor("secondary_bg_color"); // the page's own colour, so the clock and battery stay readable
+      if (!tg.isFullscreen) tg.requestFullscreen();
+    } catch (e) { /* stays at the expanded height */ }
+  }
+
   async function boot() {
     tg?.ready(); tg?.expand();
+    openFullscreen();
     I18N.set(I18N.detect(tg?.initDataUnsafe?.user?.language_code || navigator.language));
     applyStaticTexts();
     tg?.BackButton?.onClick(back);
