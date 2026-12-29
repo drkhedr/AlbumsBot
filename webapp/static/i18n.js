@@ -62,6 +62,9 @@
       large_progress: "⏳ {i}/{n}: {name}. Keep the app open.", large_done: "Done: {ok} of {n} can now be played.",
       large_failed: "can't be played in the app yet, use “🎧 Large songs” in the album",
       song_gone: "This song is no longer available", language: "Language",
+      donate_title: "Support the bot", donate_amount: "Amount in Stars ⭐", donate_ok: "⭐ Donate",
+      donate_note: "Voluntary: all songs stay free for everyone. By donating you accept the terms (send /terms to the bot). For help with a payment, send /paysupport.",
+      donate_thanks: "💛 Thank you for your support!", donate_failed: "The payment didn't go through. Please try again.",
     },
     ar: {
       tab_library: "المكتبة", tab_admin: "الإدارة", search: "ابحث عن أغانٍ أو ألبومات أو فنانين",
@@ -122,6 +125,9 @@
       large_progress: "⏳ {i}/{n}: {name}. أبقِ التطبيق مفتوحًا.", large_done: "تم: يمكن الآن تشغيل {ok} من {n}.",
       large_failed: "لا يمكن تشغيلها في التطبيق بعد، استخدم «🎧 الأغاني الكبيرة» في الألبوم",
       song_gone: "هذه الأغنية لم تعد متاحة", language: "اللغة",
+      donate_title: "ادعم البوت", donate_amount: "عدد النجوم ⭐", donate_ok: "⭐ تبرع",
+      donate_note: "التبرع اختياري: تبقى كل الأغاني مجانية للجميع. بالتبرع أنت توافق على الشروط (أرسل /terms إلى البوت). للمساعدة في عملية دفع أرسل /paysupport.",
+      donate_thanks: "💛 شكرًا لدعمك!", donate_failed: "لم تتم عملية الدفع. حاول مرة أخرى.",
     },
   };
   let lang = "en";

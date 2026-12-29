@@ -565,12 +565,28 @@
     $("#modal-cancel").textContent = T("cancel");
     $("#lang-btn").textContent = I18N.lang === "ar" ? "EN" : "ع";
     $("#lang-btn").title = T("language");
+    $("#donate-btn").title = T("donate_title"); $("#donate-btn").setAttribute("aria-label", T("donate_title"));
     Player.refresh();
   }
   $("#lang-btn").addEventListener("click", async () => {
     const next = I18N.lang === "ar" ? "en" : "ar";
     I18N.set(next); applyStaticTexts(); haptic(); rerender();
     try { await api("/api/me/lang", { method: "PUT", body: { lang: next } }); } catch (e) { /* keep local choice */ }
+  });
+
+  // Donations in Telegram Stars: the bot makes the invoice, Telegram shows the payment window.
+  $("#donate-btn").addEventListener("click", async () => {
+    haptic();
+    const fd = await modalForm(T("donate_title"), [{ name: "amount", label: T("donate_amount"), type: "number", value: 50 }], T("donate_ok"), T("donate_note"));
+    if (!fd) return;
+    try {
+      const { url } = await api("/api/donate", { method: "POST", body: { amount: fd.get("amount") } });
+      if (!tg?.isVersionAtLeast?.("6.1")) return tg?.openLink?.(url);
+      tg.openInvoice(url, (status) => {
+        if (status === "paid") { notify("success"); toast(T("donate_thanks")); }
+        else if (status === "failed") { notify("error"); toast(T("donate_failed")); }
+      });
+    } catch (e) { if (!e.session) toast(e.message); }
   });
 
   // ---- Tabs, search, boot ----------------------------------------------------------
@@ -598,7 +614,8 @@
     tg?.BackButton?.onClick(back);
     try {
       const me = await api("/api/me");
-      state.me = me.user; state.isAdmin = me.is_admin; state.canPlay = !!me.can_play; state.botUsername = me.bot_username;
+      state.me = me.user; state.isAdmin = me.is_admin; state.canPlay = !!me.can_play;
+      $("#donate-btn").hidden = !me.can_donate; // the server version has no donations state.botUsername = me.bot_username;
       if (me.lang) { I18N.set(me.lang); applyStaticTexts(); }
     } catch (e) {
       if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`;

@@ -24,6 +24,7 @@ export const COLUMNS = {
   song_parts: ["song_id", "ext", "parts"],
   users: ["id", "username", "first_name", "last_name", "language_code", "joined_at", "last_seen", "lang"],
   settings: ["key", "value"],
+  donations: ["user_id", "amount", "charge_id", "created_at", "refunded_at"],
   downloads: ["user_id", "song_id", "album_id", "source", "kind", "created_at"],
 } as const;
 export type Table = keyof typeof COLUMNS;

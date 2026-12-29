@@ -50,6 +50,7 @@ export function artistsKb(ctx: Ctx, artists: Artist[], page: number, admin: bool
     ...pageOf(artists, page).map((a) => [btn(`🎤 ${a.name} (${a.album_count})`, nav("artist", a.id))]),
     pager(artists.length, page, (p) => nav("home", 0, p)),
     [webappButton(ctx)],
+    [btn(ctx.t("btn_donate"), "donate")],
     [admin && btn(ctx.t("btn_admin_panel"), adm("menu"))],
   );
 }
@@ -60,6 +61,7 @@ export function albumsKb(ctx: Ctx, artist: Artist, albums: Album[], page: number
     pager(albums.length, page, (p) => nav("artist", artist.id, p)),
     [admin && btn(ctx.t("btn_delete_artist"), adm("del", "artist", artist.id))],
     [showBack && btn(ctx.t("btn_back_artists"), nav("home")), webappButton(ctx, `?artist=${artist.id}`)],
+    [!showBack && btn(ctx.t("btn_donate"), "donate")],
     [admin && !showBack && btn(ctx.t("btn_admin_panel"), adm("menu"))],
   );
 }

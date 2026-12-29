@@ -189,6 +189,13 @@ export class Maintenance extends DurableObject<Env> {
       insert("song_parts", backup.rows("song_parts"));
       insert("users", backup.rows("users"));
       insert("settings", [...backup.rows("settings")].filter(([key]) => key !== LAST_BACKUP_KEY));
+      // Payments are never deleted, whatever the backup's age: they are needed for refunds. Missing ones are added.
+      for (const { json } of jsonChunks(backup.rows("donations"))) {
+        const v = (i: number) => `json_extract(value, '$[${i}]')`;
+        statements.push(d1.prepare(`INSERT INTO donations (${COLUMNS.donations.join(", ")})
+          SELECT ${COLUMNS.donations.map((_, i) => v(i)).join(", ")} FROM json_each(?) WHERE true
+          ON CONFLICT(charge_id) DO UPDATE SET refunded_at = COALESCE(refunded_at, excluded.refunded_at)`).bind(json));
+      }
       for (const [name, seq] of backup.sequences()) {
         statements.push(d1.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?").bind(seq, name));
       }

@@ -4,16 +4,23 @@ import { type Ctx, withLang } from "../context.ts";
 import { detect } from "../i18n.ts";
 import { TelegramError, type Update } from "../telegram.ts";
 import { adminCallback, adminMessage } from "./admin.ts";
+import { checkPayment, recordPayment, thank } from "./donate.ts";
 import { userCallback, userMessage } from "./user.ts";
 
 export async function handleUpdate(base: Ctx, update: Update): Promise<void> {
-  const { message: m, callback_query: cb } = update;
+  const { message: m, callback_query: cb, pre_checkout_query: pay } = update;
+  if (pay) return checkPayment(base, pay);
+  const payment = m?.successful_payment || m?.refunded_payment;
+  // Outside the try below: when a payment can't be saved, Telegram has to send it again.
+  const stars = payment ? await recordPayment(base, m) : null;
   const from = m?.from ?? cb?.from;
   if (!from || from.is_bot) return;
   let ctx = withLang(base, detect(from.language_code));
   try {
     ctx = withLang(base, detect(from.language_code, await base.db.touchUser(from)));
-    if (cb) {
+    if (payment) {
+      if (stars) await thank(ctx, m!, stars);
+    } else if (cb) {
       const parts = (cb.data ?? "").split(":");
       if (parts[0] === "adm" && isAdmin(ctx.cfg, from.id)) await adminCallback(ctx, cb, parts);
       else await userCallback(ctx, cb, parts);

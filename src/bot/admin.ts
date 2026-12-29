@@ -6,12 +6,13 @@ import { adm, btn, kb, nav, PAGE_SIZE, pageOf } from "../keyboards.ts";
 import { RESTORE_STEP } from "../maintenance.ts";
 import { type Button, type CallbackQuery, type FileInfo, htmlText, type Markup, MAX_DOWNLOAD, type Message } from "../telegram.ts";
 import { makeSetupKey } from "../web/auth.ts";
-import { answer, fillName, renderAlbum, renderArtist, renderHome, START_KEY, startKey, startTemplate, type View } from "./user.ts";
+import { askRefund, donationsView, refund, replyToSupport } from "./donate.ts";
+import { answer, fillName, renderAlbum, renderArtist, renderHome, show, START_KEY, startKey, startTemplate, type View } from "./user.ts";
 
 function menuKb(ctx: Ctx): Markup {
   const { t, cfg } = ctx;
   return kb(
-    [btn(t("adm_btn_stats"), adm("stats"))],
+    [btn(t("adm_btn_stats"), adm("stats")), btn(t("adm_btn_donations"), adm("donations"))],
     [btn(t("adm_btn_artist"), adm("add_artist")), btn(t("adm_btn_album"), adm("add_album")), btn(t("adm_btn_songs"), adm("add_songs"))],
     [btn(t("adm_btn_start_en"), adm("start_msg", "en")), btn(t("adm_btn_start_ar"), adm("start_msg", "ar"))],
     [btn(t("adm_btn_backup"), adm("backup")), btn(t("adm_btn_restore"), adm("restore"))],
@@ -152,6 +153,13 @@ export async function adminMessage(ctx: Ctx, m: Message, command: string | null)
       } else await say(t("adm_start_wrong"));
       return true;
     }
+    case "pay_reply":
+      if (!text) await say(t("adm_send_text"));
+      else {
+        await db.clearStep(uid);
+        await replyToSupport(ctx, chat, data.user_id, text);
+      }
+      return true;
     case "artist_name":
       if (!text) await say(t("adm_send_text"));
       else {
@@ -235,6 +243,23 @@ export async function adminCallback(ctx: Ctx, cb: CallbackQuery, parts: string[]
     case "backup":
       await maintenance(ctx).enqueue({ type: "backup", chatId: uid, lang: ctx.lang });
       notice = t("adm_backup_preparing");
+      break;
+    case "donations":
+      if (parts[4] === "0" || !cb.message) await say(...(await donationsView(ctx)));
+      else await show(ctx, cb, await donationsView(ctx, Number(rawPage) || 0));
+      break;
+    case "refund": {
+      const view = await askRefund(ctx, id);
+      if (view) await say(...view);
+      else [notice, alert] = [t("adm_refund_gone"), true];
+      break;
+    }
+    case "refund_ok":
+      await edit("editMessageText", { text: await refund(ctx, id), parse_mode: "HTML" });
+      break;
+    case "pay_reply":
+      await db.setStep(uid, "pay_reply", { user_id: id });
+      await say(t("adm_reply_prompt"));
       break;
     case "restore":
       await db.clearStep(uid);
