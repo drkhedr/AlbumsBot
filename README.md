@@ -24,6 +24,8 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Admin: statistics | ✅ `/stats` | ✅ dashboard with 14-day chart |
 | Admin: find, view, block and message users (Cloudflare version) | ✅ `/users` | ✅ 👥 Users |
 | Admin: broadcast to all users (Cloudflare version) | ✅ `/broadcast`, any kind of message | ✅ 📣 Broadcast, text |
+| Invite links: everyone has their own (Cloudflare version) | ✅ `/invite` | ✅ 👥 button |
+| Admin: campaign links with results (Cloudflare version) | ✅ `/campaigns` | ✅ Campaigns and invites |
 | Admin: add artist / album / songs | ✅ guided steps, send or forward audio files | ✅ forms, multi-file upload |
 | Admin: add videos to songs (Cloudflare version) | ✅ 🎬 Videos in the album, send a link or a video | |
 | Admin: edit / delete | ✅ 🗑 buttons while browsing | ✅ edit and delete |
@@ -114,6 +116,14 @@ Until then a large song offers to be sent to the chat instead.
 - **Blocking:** a blocked user can't use the bot or the app and gets no broadcasts. A song they already opened in the app can keep playing until its link expires (6 hours at most). Admins can't be blocked.
 - **Broadcasts:** send `/broadcast`, then the message: text, a picture, a video, a file… You get a preview and choose everyone, or only the users who see the bot in Arabic or English. Nothing goes out before that. Audio files are protected like songs (`PROTECT_CONTENT`).
 - Delivery runs in the background at up to 25 messages a second, below Telegram's limit of about 30, and reports progress and the result in your chat. **⏹ Stop** ends it early. Nobody gets a broadcast twice; if Cloudflare interrupts it at the wrong moment, one user may be skipped.
+- **Placeholders:** write these in a broadcast's text or caption, and everyone gets their own details in their place: `{name}`, `{full_name}`, `{username}`, `{joined}` (the day they joined), `{songs}` (songs received), `{invited}` (people they invited) and `{invite_link}`. The preview shows your own details.
+
+### Invites and campaigns
+
+- **Invites:** everyone has their own link (`/invite`, or 👥 in the app) and sees how many people joined with it. Admins see who invited the most people, and who invited whom. Invites earn nothing.
+- **Campaigns:** make a link for each place you share the bot, such as Instagram or a poster. Each one shows how often it was opened, how many new people it brought, and how many of them got a song. It can open the welcome message or an album. The link itself never changes.
+- Only people who are new to the bot count, once, for the first such link they use. Your own link doesn't count for you, and people who already used the bot don't count again.
+- Both are part of backups. Restoring a backup from before this feature keeps the current links and numbers.
 - People who blocked the bot, deleted their account or never pressed Start are marked 🔕 and skipped until they use the bot again.
 - Blocked users are part of backups. The server version ignores that list.
 

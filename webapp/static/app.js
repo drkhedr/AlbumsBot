@@ -102,7 +102,7 @@
       $("#modal-body").innerHTML = (note ? `<p class="sub">${esc(note)}</p>` : "") + fields.map((f) => f.options ? `<label>${esc(f.label)}
         <select name="${f.name}">${f.options.map(([v, text]) => `<option value="${esc(v)}" ${v === f.value ? "selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`
         : `<label>${esc(f.label)}
-        <input name="${f.name}" type="${f.type || "text"}" value="${esc(f.value ?? "")}" ${f.accept ? `accept="${f.accept}"` : ""}></label>`).join("");
+        <input name="${f.name}" type="${f.type || "text"}" ${f.type === "url" ? 'dir="ltr" readonly' : ""} value="${esc(f.value ?? "")}" ${f.accept ? `accept="${f.accept}"` : ""}></label>`).join("");
       const modal = $("#modal"); modal.hidden = false;
       const form = $("#modal-form");
       const done = (val) => { modal.hidden = true; form.onsubmit = null; $("#modal-cancel").onclick = null; resolve(val); };
@@ -133,13 +133,17 @@
   }
 
   // Songs are sent protected (no forwarding), so sharing means sharing a link that opens the bot on the item.
-  function share(kind, id, text) {
-    const link = `https://t.me/${state.botUsername}?start=${kind}_${id}`;
+  const startLink = (kind, id) => `https://t.me/${state.botUsername}?start=${kind}_${id}`;
+  const share = (kind, id, text) => shareLink(startLink(kind, id), text);
+  function shareLink(link, text) {
     const url = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
     haptic();
     if (tg?.openTelegramLink && tg.initData) tg.openTelegramLink(url);
     else if (navigator.share) navigator.share({ url: link, text }).catch(() => {});
-    else { navigator.clipboard?.writeText(link); toast(T("link_copied")); }
+    else copyLink(link);
+  }
+  async function copyLink(link) {
+    try { await navigator.clipboard.writeText(link); toast(T("link_copied")); } catch (e) { toast(link); }
   }
 
   async function sendSongs(payload, label) {
@@ -340,6 +344,7 @@
     $("#modal-cancel").textContent = T("cancel");
     $("#lang-btn").textContent = I18N.lang === "ar" ? "EN" : "ع";
     $("#lang-btn").title = T("language");
+    $("#invite-btn").title = T("invite_title"); $("#invite-btn").setAttribute("aria-label", T("invite_title"));
     $("#donate-btn").title = T("donate_title"); $("#donate-btn").setAttribute("aria-label", T("donate_title"));
     Player.refresh();
   }
@@ -347,6 +352,16 @@
     const next = I18N.lang === "ar" ? "en" : "ar";
     I18N.set(next); applyStaticTexts(); haptic(); rerender();
     try { await api("/api/me/lang", { method: "PUT", body: { lang: next } }); } catch (e) { /* keep local choice */ }
+  });
+
+  // Everyone's own invite link. The bot counts the new people who come through it.
+  $("#invite-btn").addEventListener("click", async () => {
+    haptic();
+    try {
+      const { link, invited } = await api("/api/invite");
+      const ok = await modalForm(T("invite_title"), [{ name: "link", label: T("invite_link"), type: "url", value: link }], T("share"), `${T("invite_note")} ${T("invite_count", { n: invited })}`);
+      if (ok) shareLink(link, T("invite_text"));
+    } catch (e) { if (!e.session) toast(e.message); }
   });
 
   // Donations in Telegram Stars: the bot makes the invoice, Telegram shows the payment window.
@@ -402,7 +417,7 @@
   }
 
   Admin.init({
-    api, esc, toast, haptic, notify, confirmBox, cover, fmtDur, plural, share, state, view, updateBackButton,
+    api, esc, toast, haptic, notify, confirmBox, cover, fmtDur, plural, share, shareLink, copyLink, startLink, state, view, updateBackButton,
     openInLibrary(id) { state.tab = "library"; syncTabs(); state.stack = [{ name: "home", params: {} }]; go("album", { id }); },
   });
 
@@ -415,6 +430,7 @@
     try {
       const me = await api("/api/me");
       state.me = me.user; state.isAdmin = me.is_admin; state.canPlay = !!me.can_play; state.canMessage = !!me.can_message; state.canManage = !!me.can_manage; state.botUsername = me.bot_username;
+      $("#invite-btn").hidden = !me.can_invite;
       $("#donate-btn").hidden = !me.can_donate; // the server version has no donations
       if (me.lang) { I18N.set(me.lang); applyStaticTexts(); }
     } catch (e) {

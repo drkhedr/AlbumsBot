@@ -190,6 +190,12 @@ export class Maintenance extends DurableObject<Env> {
       insert("song_videos", backup.rows("song_videos"));
       insert("users", backup.rows("users"));
       insert("user_status", backup.rows("user_status"));
+      // Backups from before these tables existed leave them alone, so links that people already shared keep working.
+      for (const table of ["referral_codes", "campaigns", "referrals"] as const) {
+        if (!backup.has(table)) continue;
+        statements.push(d1.prepare(`DELETE FROM ${table}`));
+        insert(table, backup.rows(table));
+      }
       insert("settings", [...backup.rows("settings")].filter(([key]) => key !== LAST_BACKUP_KEY));
       // Payments are never deleted, whatever the backup's age: they are needed for refunds. Missing ones are added.
       for (const { json } of jsonChunks(backup.rows("donations"))) {
