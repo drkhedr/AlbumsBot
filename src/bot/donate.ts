@@ -112,11 +112,12 @@ export async function supportMessage(ctx: Ctx, m: Message, command: string | nul
   return true;
 }
 
-/** Payment questions of people an admin blocked, who may have donated before. Returns true if this was one. */
+/** Payment questions of people an admin blocked. Only those who donated reach the admins. Returns true if this was one. */
 export async function paymentHelp(ctx: Ctx, m: Message): Promise<boolean> {
   const command = /^\/(\w+)/.exec(m.text ?? "")?.[1].toLowerCase() ?? null;
-  if (command === "paysupport" || command === "support") await paySupport(ctx, m.from!.id);
-  else if (command === "terms") await ctx.tg.message(m.chat.id, ctx.t("terms"));
+  if (command === "terms") await ctx.tg.message(m.chat.id, ctx.t("terms"));
+  else if (!(await ctx.db.userDonations(m.from!.id, 1)).length) return false;
+  else if (command === "paysupport" || command === "support") await paySupport(ctx, m.from!.id);
   else return supportMessage(ctx, m, command);
   return true;
 }
