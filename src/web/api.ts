@@ -44,8 +44,14 @@ const publicVideo = (s: Song) => (s.video_url || s.video_file_id
 // ---- request bodies ----------------------------------------------------------------------
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
-  const text = await request.text();
-  if (text.length > MAX_JSON) throw new HttpError(413, "Request too large");
+  // Counted while reading: the Content-Length header can be missing.
+  const decoder = new TextDecoder();
+  let [text, size] = ["", 0];
+  for await (const chunk of request.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_JSON) throw new HttpError(413, "Request too large");
+    text += decoder.decode(chunk, { stream: true });
+  }
   let body: unknown;
   try { body = JSON.parse(text); } catch { throw new HttpError(400, "Bad request"); }
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Bad request");
@@ -416,7 +422,7 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["DELETE", /^\/api\/admin\/songs\/(\d+)$/, async ({ ctx, id }) => { await ctx.db.remove("songs", id); return { ok: true }; }],
 ];
 
-async function cover(ctx: Ctx, request: Request, url: URL, exec: ExecutionContext): Promise<Response> {
+async function cover(ctx: Ctx, url: URL, exec: ExecutionContext): Promise<Response> {
   const [, kind, rawId] = /^\/api\/cover\/(album|artist)\/(\d+)$/.exec(url.pathname) ?? [];
   const id = Number(rawId);
   const fileId = kind === "album" ? (await ctx.db.getAlbum(id))?.cover_file_id : kind && (await ctx.db.getArtist(id))?.photo_file_id;
@@ -424,7 +430,9 @@ async function cover(ctx: Ctx, request: Request, url: URL, exec: ExecutionContex
     throw new HttpError(404, "Not found");
   }
   const cache = caches.default;
-  const hit = await cache.match(request);
+  // Without anything added to the address, or each variation would be fetched from Telegram again.
+  const key = `${url.origin}${url.pathname}?s=${url.searchParams.get("s")}`;
+  const hit = await cache.match(key);
   if (hit) return hit;
   let file: Response;
   try {
@@ -434,13 +442,13 @@ async function cover(ctx: Ctx, request: Request, url: URL, exec: ExecutionContex
     throw e;
   }
   const res = new Response(file.body, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=604800, immutable" } });
-  exec.waitUntil(cache.put(request, res.clone()));
+  exec.waitUntil(cache.put(key, res.clone()));
   return res;
 }
 
 export async function handleApi(base: Ctx, request: Request, url: URL, exec: ExecutionContext): Promise<Response> {
   const path = url.pathname;
-  if (request.method === "GET" && path.startsWith("/api/cover/")) return cover(base, request, url, exec);
+  if (request.method === "GET" && path.startsWith("/api/cover/")) return cover(base, url, exec);
   if (request.method === "GET" && path.startsWith("/api/play/")) return play(base, request, url);
   // No login needed: lets the page link to the bot when it's opened outside Telegram.
   if (request.method === "GET" && path === "/api/public/bot") return json({ bot_username: base.botName });

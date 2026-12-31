@@ -200,6 +200,9 @@ export class Db {
   getUser(id: number): Promise<(UserRow & { downloads: number }) | null> {
     return this.one(`SELECT ${USER_COLUMNS}, (SELECT COUNT(*) FROM downloads WHERE user_id = u.id) AS downloads FROM ${USERS} WHERE u.id = ?`, id);
   }
+  async isBlocked(id: number): Promise<boolean> {
+    return !!(await this.one("SELECT 1 FROM user_status WHERE user_id = ? AND blocked = 1", id));
+  }
   async setBlocked(id: number, blocked: boolean): Promise<void> {
     await this.run("INSERT INTO user_status (user_id, blocked) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET blocked = excluded.blocked", id, Number(blocked));
   }

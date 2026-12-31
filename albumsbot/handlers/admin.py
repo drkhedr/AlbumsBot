@@ -24,6 +24,10 @@ router = Router(name="admin")
 
 class IsAdmin(Filter):
     async def __call__(self, event: Message | CallbackQuery, config: Config) -> bool:
+        # Only in private: in a group everyone would see the statistics or the database backup.
+        message = event.message if isinstance(event, CallbackQuery) else event
+        if message and message.chat.type != "private":
+            return False
         return config.is_admin(event.from_user.id if event.from_user else None)
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import dataclass, field
 
@@ -79,7 +80,9 @@ def load_config() -> Config:  # noqa: C901
         database_path=os.getenv("DATABASE_PATH", "data/albums.db"),
         storage_chat_id=int(storage) if storage else None,
         webhook_base_url=(os.getenv("WEBHOOK_BASE_URL", "").strip().rstrip("/") or None),
-        webhook_secret=os.getenv("WEBHOOK_SECRET", "").strip() or None,
+        # Never without one: it is what proves that an update comes from Telegram.
+        webhook_secret=os.getenv("WEBHOOK_SECRET", "").strip()
+        or hashlib.sha256(f"albumsbot-webhook:{token}".encode()).hexdigest(),
         backup_interval_hours=float(os.getenv("BACKUP_INTERVAL_HOURS", "24") or 0),
         protect_content=_bool(os.getenv("PROTECT_CONTENT"), default=True),
         init_data_max_age=int(os.getenv("INIT_DATA_MAX_AGE", "3600")),
