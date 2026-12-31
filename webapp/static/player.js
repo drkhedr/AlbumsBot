@@ -142,6 +142,7 @@
       queue = list;
       load(list.findIndex((s) => s.id === id), { byHand: true });
     },
+    pause() { audio.pause(); },
     refresh: draw,
   };
 })();

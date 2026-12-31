@@ -2,9 +2,9 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./config.ts";
 import { type Ctx, makeContext, withLang } from "./context.ts";
-import type { Song } from "./db.ts";
+import type { Song, VideoKind } from "./db.ts";
 import type { Lang } from "./i18n.ts";
-import { btn, kb, nav, shareButton } from "./keyboards.ts";
+import { btn, kb, nav, shareButton, videoButtons } from "./keyboards.ts";
 import { retrying, sleep, TelegramError } from "./telegram.ts";
 
 const GROUP = 10; // Telegram's limit for one album message
@@ -37,13 +37,13 @@ async function sendShareNote(ctx: Ctx, chatId: number, songs: Item[]): Promise<v
  * Send songs as audio, 10 per message when there are several. The first message goes out right away,
  * so problems such as a blocked bot reach the caller; the rest is sent by a background job.
  */
-export async function sendSongs(ctx: Ctx, chatId: number, songs: Item[], source: "bot" | "webapp", kind: "song" | "album"): Promise<number> {
+export async function sendSongs(ctx: Ctx, chatId: number, songs: Song[], source: "bot" | "webapp", kind: "song" | "album"): Promise<number> {
   if (!songs.length) return 0;
   if (songs.length === 1) {
     const s = songs[0];
     await retrying(() => ctx.tg.call("sendAudio", {
       chat_id: chatId, audio: s.file_id, caption: s.title, protect_content: ctx.cfg.protect,
-      reply_markup: kb([shareButton(ctx.botName, ctx.t("btn_share_song"), "song", s.id, `🎵 ${s.title}`)],
+      reply_markup: kb(videoButtons(ctx, s), [shareButton(ctx.botName, ctx.t("btn_share_song"), "song", s.id, `🎵 ${s.title}`)],
         [btn(ctx.t("btn_open_album"), nav("album", s.album_id))]),
     }));
     await ctx.db.logDownloads(chatId, songs, source, kind);
@@ -59,6 +59,21 @@ export async function sendSongs(ctx: Ctx, chatId: number, songs: Item[], source:
     await sendShareNote(ctx, chatId, songs);
   }
   return songs.length;
+}
+
+const SEND_VIDEO: Record<VideoKind, [method: string, field: string]> = {
+  video: ["sendVideo", "video"], document: ["sendDocument", "document"], animation: ["sendAnimation", "animation"],
+};
+/** Send a song's stored video. Returns false when it has none. */
+export async function sendVideo(ctx: Ctx, chatId: number, s: Song): Promise<boolean> {
+  if (!s.video_file_id) return false;
+  const [method, field] = SEND_VIDEO[s.video_kind ?? "video"];
+  await retrying(() => ctx.tg.call(method, {
+    chat_id: chatId, [field]: s.video_file_id, caption: `🎬 ${s.title}`, protect_content: ctx.cfg.protect,
+    reply_markup: kb([shareButton(ctx.botName, ctx.t("btn_share_song"), "song", s.id, `🎵 ${s.title}`)],
+      [btn(ctx.t("btn_open_album"), nav("album", s.album_id))]),
+  }));
+  return true;
 }
 
 /** One per chat: sends the rest of long song lists, in order, and survives restarts. */

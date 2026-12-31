@@ -4,7 +4,7 @@
   "use strict";
   const tg = window.Telegram?.WebApp;
   const { T } = window.I18N;
-  const { Player } = window;
+  const { Player, VideoPopup } = window;
   const $ = (sel, root = document) => root.querySelector(sel);
   const view = $("#view");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -120,7 +120,7 @@
     b.textContent = text; b.onclick = handler;
   }
   function updateBackButton() {
-    const show = state.stack.length > 1 && state.tab === "library";
+    const show = VideoPopup.isOpen() || (state.stack.length > 1 && state.tab === "library");
     if (tg?.BackButton) show ? tg.BackButton.show() : tg.BackButton.hide();
   }
 
@@ -154,6 +154,7 @@
     render();
   }
   function back() {
+    if (VideoPopup.isOpen()) return VideoPopup.close();
     if (state.stack.length > 1) { state.stack.pop(); state.selSongs.clear(); state.selAlbums.clear(); render(); }
   }
   function rerender() { render(true); }
@@ -180,6 +181,29 @@
       if (await confirmBox(T(code === "too_big" ? "play_too_big" : "play_format"))) sendSongs({ song_ids: [s.id] });
     },
   });
+
+  // ---- Videos of songs -------------------------------------------------------------------
+  // s.video: { url, youtube, file }, or missing (also in the server version, which has no videos).
+  const videoChip = (s) => (s.video ? `<button class="chip" data-video="${s.id}" aria-label="${T("watch_video")}">🎬 ${T("video")}</button>` : "");
+  function openLink(url) {
+    if (/^https?:\/\/t\.me\//i.test(url) && tg?.openTelegramLink && tg.initData) tg.openTelegramLink(url);
+    else if (tg?.openLink && tg.initData) tg.openLink(url);
+    else window.open(url, "_blank", "noopener");
+  }
+  async function getVideo(s) {
+    try {
+      await api(`/api/songs/${s.id}/video`, { method: "POST" });
+      notify("success"); toast(T("video_sent"));
+    } catch (e) { if (!e.session) { notify("error"); toast(e.message); } }
+  }
+  /** YouTube plays in a pop-up. Without anything to choose, a link opens and a file is sent right away. */
+  function openVideo(s) {
+    const { url, youtube, file } = s.video;
+    haptic();
+    if (!youtube && !(url && file)) return url ? openLink(url) : getVideo(s);
+    Player.pause();
+    VideoPopup.open({ title: s.title, youtube, url, onLink: openLink, onFile: file ? () => getVideo(s) : null, onChange: updateBackButton });
+  }
 
   // Telegram doesn't let bots download files over 20 MB. Those are also stored in pieces the bot can download.
   const BIG = 20 * 1024 * 1024;
@@ -288,7 +312,7 @@
           <div class="item${state.focusSong === s.id ? " focus" : ""}" data-id="${s.id}">
             <div class="box ${sel.has(s.id) ? "on" : ""}">${sel.has(s.id) ? "✓" : ""}</div>
             ${playButton(s, `<div class="no">${s.track_no}</div>`)}
-            <div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${s.play_url ? [s.track_no, fmtDur(s.duration)].filter(Boolean).join(" · ") : fmtDur(s.duration)}</div></div>
+            <div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${s.play_url ? [s.track_no, fmtDur(s.duration)].filter(Boolean).join(" · ") : fmtDur(s.duration)} ${videoChip(s)}</div></div>
             ${admin ? `<button class="icon" data-edit="${s.id}" aria-label="${T("edit")}">✏️</button>` : ""}
             ${state.botUsername ? `<button class="icon" data-share="${s.id}" aria-label="${T("share_song")}">🔗</button>` : ""}
             <button class="icon" data-get="${s.id}" aria-label="${T("get_song")}">⬇️</button>
@@ -316,6 +340,7 @@
         haptic();
         return Player.tap(al.songs.map((s) => ({ ...s, artist: al.artist_name, album: al.title, cover: al.cover_url })), sid);
       }
+      if (e.target.closest("[data-video]")) return openVideo(al.songs.find((s) => s.id === sid));
       if (e.target.closest("[data-get]")) { haptic("medium"); return sendSongs({ song_ids: [sid] }); }
       if (e.target.closest("[data-share]")) {
         const song = al.songs.find((x) => x.id === sid);
@@ -344,10 +369,11 @@
     const total = r.artists.length + r.albums.length + r.songs.length;
     view.innerHTML = total ? section(T("search_artists"), r.artists, (a) => `<div class="item" data-go="artist" data-id="${a.id}">🎤<div class="grow">${esc(a.name)}</div></div>`)
       + section(T("search_albums"), r.albums, (a) => `<div class="item" data-go="album" data-id="${a.id}">💿<div class="grow"><div class="name">${esc(a.title)}</div><div class="hint">${esc(a.artist_name)}</div></div></div>`)
-      + section(T("search_songs"), r.songs, (s) => `<div class="item" data-song="${s.id}">${playButton(s, "🎵")}<div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${esc(s.artist_name)} · ${esc(s.album_title)}</div></div><button class="icon" aria-label="${T("get_song")}">⬇️</button></div>`)
+      + section(T("search_songs"), r.songs, (s) => `<div class="item" data-song="${s.id}">${playButton(s, "🎵")}<div class="grow"><div class="name">${esc(s.title)}</div><div class="hint">${esc(s.artist_name)} · ${esc(s.album_title)}</div>${s.video ? `<div class="hint">${videoChip(s)}</div>` : ""}</div><button class="icon" aria-label="${T("get_song")}">⬇️</button></div>`)
       : `<div class="empty">${T("nothing_found", { q: esc(q) })}</div>`;
     view.querySelectorAll("[data-go]").forEach((el) => (el.onclick = () => go(el.dataset.go, { id: +el.dataset.id })));
     view.querySelectorAll("[data-song]").forEach((el) => (el.onclick = (e) => {
+      if (e.target.closest("[data-video]")) return openVideo(r.songs.find((s) => s.id === +el.dataset.song));
       if (!e.target.closest("[data-play]")) return sendSongs({ song_ids: [+el.dataset.song] });
       haptic();
       Player.tap(r.songs.map((s) => ({ ...s, artist: s.artist_name, album: s.album_title })), +el.dataset.song);
@@ -796,16 +822,19 @@
     state.stack = [{ name: "home", params: {} }];
     if (qs.get("admin") && state.isAdmin) { state.tab = "admin"; }
     const songId = +(qs.get("song") || (spKind === "song" ? spId : 0));
+    let watch = null; // ?song=ID&video=1: the bot's "Watch video" button
     if (songId) {
       try {
         const song = await api(`/api/songs/${songId}`);
         state.focusSong = song.id;
+        if (qs.get("video") && song.video) watch = song;
         state.stack.push({ name: "album", params: { id: song.album_id } });
       } catch (e) { if (e.session) return; toast(T("song_gone")); }
     } else if (qs.get("album") || spKind === "album") state.stack.push({ name: "album", params: { id: +(qs.get("album") || spId) } });
     else if (qs.get("artist") || spKind === "artist") state.stack.push({ name: "artist", params: { id: +(qs.get("artist") || spId) } });
     syncTabs();
     render();
+    if (watch) openVideo(watch);
   }
   boot();
 })();

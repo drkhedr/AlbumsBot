@@ -3,7 +3,11 @@ import { detect, isLang, type Lang } from "./i18n.ts";
 
 export interface Artist { id: number; name: string; bio: string | null; photo_file_id: string | null; created_at: string; album_count?: number }
 export interface Album { id: number; artist_id: number; title: string; year: number | null; cover_file_id: string | null; created_at: string; artist_name: string; song_count: number }
-export interface Song { id: number; album_id: number; title: string; track_no: number; file_id: string; file_unique_id: string | null; duration: number | null; created_at: string }
+export interface Song { id: number; album_id: number; title: string; track_no: number; file_id: string; file_unique_id: string | null; duration: number | null; created_at: string;
+  /** From song_videos: a link, and a video file stored on Telegram. */
+  video_url: string | null; video_file_id: string | null; video_kind: VideoKind | null }
+/** How Telegram stores a video. Each kind has its own send method, and only that one accepts its file_id. */
+export type VideoKind = "video" | "document" | "animation";
 export interface SongInfo extends Song { album_title: string; artist_id: number; artist_name: string; play_ext?: string | null; play_parts?: string | null }
 export interface Donation { id: number; user_id: number; amount: number; charge_id: string; created_at: string; refunded_at: string | null; username?: string | null; first_name?: string | null; last_name?: string | null }
 export interface UserRow {
@@ -33,6 +37,10 @@ export const TABLES: Record<string, string> = {
   // parts is JSON: [[file_id, bytes], …]. Only used on Cloudflare, but part of backups.
   song_parts: `CREATE TABLE IF NOT EXISTS song_parts (
     song_id INTEGER PRIMARY KEY REFERENCES songs(id) ON DELETE CASCADE, ext TEXT NOT NULL, parts TEXT NOT NULL)`,
+  // A song's video: a link (such as YouTube), a file stored on Telegram, or both. A table of its own, so that
+  // existing databases get it without a migration. Only used on Cloudflare, but part of backups.
+  song_videos: `CREATE TABLE IF NOT EXISTS song_videos (
+    song_id INTEGER PRIMARY KEY REFERENCES songs(id) ON DELETE CASCADE, url TEXT, file_id TEXT, kind TEXT)`,
   users: `CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_name TEXT, language_code TEXT,
     joined_at TEXT NOT NULL DEFAULT (datetime('now')), last_seen TEXT NOT NULL DEFAULT (datetime('now')), lang TEXT)`,
@@ -68,6 +76,8 @@ const WORKER_TABLES = [
   "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 ];
 
+const SONG_COLUMNS = "s.*, v.url AS video_url, v.file_id AS video_file_id, v.kind AS video_kind";
+const SONG_VIDEO = "LEFT JOIN song_videos v ON v.song_id = s.id";
 const USER_COLUMNS = `u.id, u.username, u.first_name, u.last_name, u.language_code, u.lang, u.joined_at, u.last_seen,
   COALESCE(st.blocked, 0) AS blocked, COALESCE(st.unreachable, 0) AS unreachable`;
 const USERS = "users u LEFT JOIN user_status st ON st.user_id = u.id";
@@ -215,19 +225,19 @@ export class Db {
 
   // ---- songs -----------------------------------------------------------------------
   listSongs(albumId: number): Promise<Song[]> {
-    return this.all("SELECT * FROM songs WHERE album_id = ? ORDER BY track_no, id", albumId);
+    return this.all(`SELECT ${SONG_COLUMNS} FROM songs s ${SONG_VIDEO} WHERE s.album_id = ? ORDER BY s.track_no, s.id`, albumId);
   }
   getSong(id: number): Promise<SongInfo | null> {
-    return this.one(`SELECT s.*, al.title AS album_title, al.artist_id, ar.name AS artist_name, p.ext AS play_ext, p.parts AS play_parts
+    return this.one(`SELECT ${SONG_COLUMNS}, al.title AS album_title, al.artist_id, ar.name AS artist_name, p.ext AS play_ext, p.parts AS play_parts
       FROM songs s JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id
-      LEFT JOIN song_parts p ON p.song_id = s.id WHERE s.id = ?`, id);
+      LEFT JOIN song_parts p ON p.song_id = s.id ${SONG_VIDEO} WHERE s.id = ?`, id);
   }
   getSongs(ids: number[]): Promise<Song[]> {
-    return this.all("SELECT * FROM songs WHERE id IN (SELECT value FROM json_each(?)) ORDER BY album_id, track_no, id", JSON.stringify(ids));
+    return this.all(`SELECT ${SONG_COLUMNS} FROM songs s ${SONG_VIDEO} WHERE s.id IN (SELECT value FROM json_each(?)) ORDER BY s.album_id, s.track_no, s.id`, JSON.stringify(ids));
   }
   /** All songs of several albums, album by album in the given order. */
   getAlbumSongs(albumIds: number[]): Promise<Song[]> {
-    return this.all(`SELECT s.* FROM json_each(?) j JOIN songs s ON s.album_id = j.value ORDER BY j.key, s.track_no, s.id`,
+    return this.all(`SELECT ${SONG_COLUMNS} FROM json_each(?) j JOIN songs s ON s.album_id = j.value ${SONG_VIDEO} ORDER BY j.key, s.track_no, s.id`,
       JSON.stringify([...new Set(albumIds)]));
   }
   async countSongs(albumId: number): Promise<number> {
@@ -244,12 +254,27 @@ export class Db {
   }
 
   /** Songs without stored pieces, a page at a time. */
-  songsWithoutParts(afterId: number, limit: number): Promise<Song[]> {
+  songsWithoutParts(afterId: number, limit: number): Promise<Pick<Song, "id" | "album_id" | "title" | "file_id">[]> {
     return this.all("SELECT * FROM songs s WHERE id > ? AND NOT EXISTS (SELECT 1 FROM song_parts WHERE song_id = s.id) ORDER BY id LIMIT ?", afterId, limit);
   }
   async setPlayParts(songId: number, ext: string, parts: string): Promise<void> {
     await this.run(`INSERT INTO song_parts (song_id, ext, parts) VALUES (?, ?, ?)
       ON CONFLICT(song_id) DO UPDATE SET ext = excluded.ext, parts = excluded.parts`, songId, ext, parts);
+  }
+
+  /** Set or remove (null) a song's video link; the video file stays as it is. */
+  setVideoLink(songId: number, url: string | null): Promise<void> { return this.setVideo(songId, { url }); }
+  /** Set or remove (null) a song's video file; the link stays as it is. */
+  setVideoFile(songId: number, file: { file_id: string; kind: VideoKind } | null): Promise<void> {
+    return this.setVideo(songId, file ?? { file_id: null, kind: null });
+  }
+  private async setVideo(songId: number, fields: Record<string, string | null>): Promise<void> {
+    const keys = Object.keys(fields);
+    await this.d1.batch([
+      this.d1.prepare(`INSERT INTO song_videos (song_id, ${keys.join(", ")}) SELECT id, ${keys.map(() => "?").join(", ")} FROM songs WHERE id = ?
+        ON CONFLICT(song_id) DO UPDATE SET ${keys.map((k) => `${k} = excluded.${k}`).join(", ")}`).bind(...Object.values(fields), songId),
+      this.d1.prepare("DELETE FROM song_videos WHERE song_id = ? AND url IS NULL AND file_id IS NULL").bind(songId),
+    ]);
   }
 
   /** ``fields`` keys must come from code, never from a request. */
@@ -269,7 +294,7 @@ export class Db {
       this.d1.prepare("SELECT * FROM artists WHERE instr(lower(name), lower(?)) ORDER BY name LIMIT ?").bind(q, limit),
       this.d1.prepare(`SELECT al.*, ar.name AS artist_name FROM albums al JOIN artists ar ON ar.id = al.artist_id
         WHERE instr(lower(al.title), lower(?)) ORDER BY al.title LIMIT ?`).bind(q, limit),
-      this.d1.prepare(`SELECT s.*, al.title AS album_title, ar.name AS artist_name FROM songs s
+      this.d1.prepare(`SELECT ${SONG_COLUMNS}, al.title AS album_title, ar.name AS artist_name FROM songs s ${SONG_VIDEO}
         JOIN albums al ON al.id = s.album_id JOIN artists ar ON ar.id = al.artist_id
         WHERE instr(lower(s.title), lower(?)) ORDER BY s.title LIMIT ?`).bind(q, limit),
     ]);
