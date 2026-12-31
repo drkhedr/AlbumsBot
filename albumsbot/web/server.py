@@ -106,6 +106,8 @@ async def auth_middleware(request: web.Request, handler):
     is_admin_path = path.startswith("/api/admin/")
     if not is_admin_path and (request.content_length or 0) > MAX_JSON_BODY:
         return _json_error(413, "Request too large")
+    if not is_admin_path and request.content_length is None and request.body_exists:
+        return _json_error(411, "Content-Length is required")
     init_data = request.headers.get("X-Telegram-Init-Data", "")
     if not init_data and config.dev_user_id:
         user = {"id": config.dev_user_id, "first_name": "Dev"}
