@@ -15,6 +15,8 @@ export interface Message {
   entities?: Entity[];
   photo?: FileInfo[];
   audio?: FileInfo;
+  video?: FileInfo;
+  animation?: FileInfo;
   document?: FileInfo;
   reply_to_message?: Message;
   successful_payment?: Payment;

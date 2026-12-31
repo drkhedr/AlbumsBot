@@ -3,11 +3,13 @@
 import type { Ctx } from "./context.ts";
 import type { Album, Artist, Song } from "./db.ts";
 import type { Button, Markup } from "./telegram.ts";
+import { youtube } from "./video-link.ts";
 
 export const PAGE_SIZE = 8;
 
 export const nav = (level: "home" | "artist" | "album", id = 0, page = 0) => `nav:${level}:${id}:${page}`;
 export const getSong = (id: number) => `song:${id}`;
+export const getVideo = (id: number) => `video:${id}`;
 export const getAlbum = (id: number) => `all:${id}`;
 export const adm = (action: string, kind = "", id = 0, page = 0) => `adm:${action}:${kind}:${id}:${page}`;
 
@@ -45,6 +47,16 @@ export function webappButton(ctx: Ctx, path = ""): Button | null {
   return ctx.cfg.webappUrl ? { text: ctx.t("btn_open_app"), web_app: { url: ctx.cfg.webappUrl + path } } : null;
 }
 
+/** A song's video: get the stored file, and watch the link (YouTube plays inside the app). */
+export function videoButtons(ctx: Ctx, s: Pick<Song, "id" | "video_url" | "video_file_id">): (Button | null)[] {
+  const label = ctx.t("btn_watch_video");
+  return [
+    s.video_file_id ? btn(ctx.t("btn_get_video"), getVideo(s.id)) : null,
+    !s.video_url ? null : ctx.cfg.webappUrl && youtube(s.video_url)
+      ? { text: label, web_app: { url: `${ctx.cfg.webappUrl}?song=${s.id}&video=1` } } : { text: label, url: s.video_url },
+  ];
+}
+
 export function artistsKb(ctx: Ctx, artists: Artist[], page: number, admin: boolean): Markup {
   return kb(
     ...pageOf(artists, page).map((a) => [btn(`🎤 ${a.name} (${a.album_count})`, nav("artist", a.id))]),
@@ -69,10 +81,11 @@ export function albumsKb(ctx: Ctx, artist: Artist, albums: Album[], page: number
 export function songsKb(ctx: Ctx, album: Album, songs: Song[], page: number, admin: boolean): Markup {
   return kb(
     [songs.length > 0 && btn(ctx.t("btn_get_all", { n: songs.length }), getAlbum(album.id))],
-    ...pageOf(songs, page).map((s) => [btn(`${s.track_no}. ${s.title}`, getSong(s.id)), admin && btn("🗑", adm("del", "song", s.id))]),
+    ...pageOf(songs, page).map((s) => [btn(`${s.track_no}. ${s.title}${s.video_url || s.video_file_id ? " 🎬" : ""}`, getSong(s.id)), admin && btn("🗑", adm("del", "song", s.id))]),
     pager(songs.length, page, (p) => nav("album", album.id, p)),
     [admin && btn(ctx.t("btn_add_songs"), adm("pick", "songs_album", album.id)),
       admin && btn(ctx.t("btn_delete_album"), adm("del", "album", album.id))],
+    [admin && songs.length > 0 && btn(ctx.t("adm_btn_videos"), adm("videos", "", album.id))],
     [shareButton(ctx.botName, ctx.t("btn_share_album"), "album", album.id, `💿 ${album.title}`)],
     [btn(ctx.t("btn_back_albums"), nav("artist", album.artist_id)), webappButton(ctx, `?album=${album.id}`)],
   );
