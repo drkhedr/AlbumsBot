@@ -110,6 +110,18 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .landing .small { font-size: 13px; }
 a.btn { text-decoration: none; display: block; }
 
+/* video of a song */
+.chip { border: 0; border-radius: 999px; padding: 3px 10px; margin-block: 2px; cursor: pointer; font-size: 12px; font-weight: 600; white-space: nowrap;
+  color: var(--link); background: color-mix(in srgb, var(--link) 12%, transparent); }
+.video-sheet { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+.video-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.video-head h3 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* YouTube asks for at least 200 by 200 pixels and nothing on top of its player. */
+.video-frame { display: block; width: 100%; aspect-ratio: 16 / 9; min-height: 200px; max-height: 60vh; border: 0; border-radius: 12px; background: #000; }
+.video-frame.vertical { aspect-ratio: 9 / 16; width: auto; height: 60vh; max-width: 100%; justify-self: center; }
+.video-sheet .sub { margin: 0; }
+body.has-video .toast { bottom: auto; top: calc(12px + var(--top)); }
+
 /* player */
 .play { flex: none; width: 36px; height: 36px; border: 0; border-radius: 50%; padding: 0; display: grid; place-items: center; cursor: pointer;
   color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }

@@ -5,10 +5,12 @@ import { broadcaster, isUnreachable } from "../broadcast.ts";
 import { isAdmin } from "../config.ts";
 import { type Ctx, withLang } from "../context.ts";
 import { type Album, type Artist, isAudience, type Song } from "../db.ts";
-import { sendSongs } from "../delivery.ts";
+import { sendSongs, sendVideo } from "../delivery.ts";
 import { detect, esc, isLang, LANGS } from "../i18n.ts";
 import { LAST_BACKUP_KEY } from "../maintenance.ts";
 import { type Message, TelegramError } from "../telegram.ts";
+import { askVideo } from "../bot/videos.ts";
+import { parseLink, youtube } from "../video-link.ts";
 import { AuthError, safeEqual, signPath, validateInitData, type WebUser } from "./auth.ts";
 import { HttpError, json } from "./http.ts";
 import { addPiece, largeSongs, play, setPieces, withPlayUrls } from "./play.ts";
@@ -32,6 +34,10 @@ async function publicRow(ctx: Ctx, row: Artist | Album, kind: "artist" | "album"
 }
 const publicRows = (ctx: Ctx, rows: (Artist | Album)[], kind: "artist" | "album") => Promise.all(rows.map((r) => publicRow(ctx, r, kind)));
 const pick = <R extends object, K extends keyof R>(row: R, keys: K[]) => Object.fromEntries(keys.map((k) => [k, row[k]])) as Pick<R, K>;
+
+/** What the app shows of a song's video. ``youtube`` is set when it can play inside the app; ``file``: the bot can send it. */
+const publicVideo = (s: Song) => (s.video_url || s.video_file_id
+  ? { url: s.video_url, youtube: s.video_url ? youtube(s.video_url) : null, file: !!s.video_file_id } : null);
 
 // ---- request bodies ----------------------------------------------------------------------
 
@@ -148,7 +154,7 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/songs\/(\d+)$/, async ({ ctx, id }) => {
     const song = await ctx.db.getSong(id);
     if (!song) throw new HttpError(404, "Song not found");
-    return pick(song, ["id", "title", "album_id", "album_title", "artist_name"]);
+    return { ...pick(song, ["id", "title", "album_id", "album_title", "artist_name"]), video: publicVideo(song) };
   }],
   ["GET", /^\/api\/artists$/, async ({ ctx }) => publicRows(ctx, await ctx.db.listArtists(), "artist")],
   ["GET", /^\/api\/artists\/(\d+)$/, async ({ ctx, id }) => {
@@ -159,7 +165,7 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/albums\/(\d+)$/, async ({ ctx, user, id }) => {
     const album = await ctx.db.getAlbum(id);
     if (!album) throw new HttpError(404, "Album not found");
-    const songs = (await ctx.db.listSongs(id)).map((s) => pick(s, ["id", "title", "track_no", "duration"]));
+    const songs = (await ctx.db.listSongs(id)).map((s) => ({ ...pick(s, ["id", "title", "track_no", "duration"]), video: publicVideo(s) }));
     return { ...(await publicRow(ctx, album, "album")), songs: await withPlayUrls(ctx, user.id, songs) };
   }],
   ["GET", /^\/api\/search$/, async ({ ctx, user, url }) => {
@@ -169,7 +175,7 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     return {
       artists: await publicRows(ctx, r.artists, "artist"),
       albums: await publicRows(ctx, r.albums, "album"),
-      songs: await withPlayUrls(ctx, user.id, r.songs.map((s) => pick(s, ["id", "title", "album_id", "album_title", "artist_name", "track_no", "duration"]))),
+      songs: await withPlayUrls(ctx, user.id, r.songs.map((s) => ({ ...pick(s, ["id", "title", "album_id", "album_title", "artist_name", "track_no", "duration"]), video: publicVideo(s) }))),
     };
   }],
   ["POST", /^\/api\/send$/, async ({ ctx, user, request }) => {
@@ -185,6 +191,13 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     if (!songs.length) throw new HttpError(400, "Nothing to send");
     if (songs.length > MAX_SONGS) throw new HttpError(400, `Too many songs at once (max ${MAX_SONGS})`);
     return { sent: await sendSongs(ctx, user.id, songs, "webapp", albumIds.length ? "album" : "song") };
+  }],
+
+  ["POST", /^\/api\/songs\/(\d+)\/video$/, async ({ ctx, user, id }) => {
+    if (!(await ctx.env.SEND_LIMITER.limit({ key: String(user.id) })).success) throw new HttpError(429, ctx.t("err_send_rate"));
+    const song = await ctx.db.getSong(id);
+    if (!song || !(await sendVideo(ctx, user.id, song))) throw new HttpError(404, ctx.t("video_gone"));
+    return { ok: true };
   }],
 
   // ---- admin ----
@@ -324,9 +337,20 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     const changes: Record<string, unknown> = {};
     if ("title" in fields) changes.title = required(fields.title, "A title is required");
     if ("track_no" in fields) changes.track_no = int(fields.track_no, "track_no");
+    if ("video_url" in fields) {
+      const link = fields.video_url ? parseLink(fields.video_url) : null;
+      if (fields.video_url && !link) throw new HttpError(400, ctx.t("err_video_link"));
+      await ctx.db.setVideoLink(id, link);
+    }
     await ctx.db.update("songs", id, changes);
     return { ok: true };
   }],
+  // The bot asks for the video in the admin's chat: files sent there may be far bigger than uploads from the app.
+  ["POST", /^\/api\/admin\/songs\/(\d+)\/video\/ask$/, async ({ ctx, user, id }) => {
+    if (!(await askVideo(ctx, user.id, id))) throw new HttpError(404, ctx.t("song_gone"));
+    return { ok: true };
+  }],
+  ["DELETE", /^\/api\/admin\/songs\/(\d+)\/video$/, async ({ ctx, id }) => { await ctx.db.setVideoFile(id, null); return { ok: true }; }],
   ["DELETE", /^\/api\/admin\/songs\/(\d+)$/, async ({ ctx, id }) => { await ctx.db.remove("songs", id); return { ok: true }; }],
 ];
 
