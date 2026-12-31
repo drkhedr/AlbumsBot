@@ -5,21 +5,25 @@ import { type Ctx, makeContext, withLang } from "./context.ts";
 import type { Audience } from "./db.ts";
 import { esc, type Lang } from "./i18n.ts";
 import { adm, btn, kb } from "./keyboards.ts";
-import { type Message, retrying, sleep, TelegramError } from "./telegram.ts";
+import { type Markup, type Message, retrying, sleep, TelegramError } from "./telegram.ts";
 
 const PER_RUN = 35; // users per run; with the progress messages it stays below the free plan's 50 outgoing requests
 const PACE_MS = 40; // at most 25 a second: Telegram allows about 30, and people keep using the bot meanwhile
 const PROGRESS_MS = 10_000;
 
-export interface Draft { fromChat: number; messageId: number; protect: boolean }
+const HISTORY = 20;
+
+/** ``markup``: Telegram leaves buttons out of copies, so they are added again to each one. */
+export interface Draft { fromChat: number; messageId: number; protect: boolean; markup?: Markup }
 interface Job extends Draft {
   id: number; adminId: number; chatId: number; lang: Lang; audience: Audience; total: number; startedAt: string;
+  excerpt?: string; // the start of the text, for the list of past broadcasts
   cursor: number; // the last user tried
   sent: number; unreachable: number; failed: number;
   problems: number; // connection problems in a row
   progressId?: number; progressAt?: number;
 }
-export interface Summary { id: number; audience: Audience; total: number; sent: number; unreachable: number; failed: number; state: "sending" | "done" | "stopped" | "error"; error?: string }
+export interface Summary { id: number; audience: Audience; total: number; sent: number; unreachable: number; failed: number; state: "sending" | "done" | "stopped" | "error"; error?: string; excerpt?: string }
 
 export const broadcaster = (env: Env) => env.BROADCAST.get(env.BROADCAST.idFromName("main"));
 
@@ -39,10 +43,10 @@ export const draftOf = (ctx: Ctx, m: Message): Draft => ({
 
 /** Send a copy of a message, without a "forwarded from" line. Works for text, pictures, videos, files… */
 export const copyMessage = (ctx: Ctx, chatId: number, d: Draft): Promise<{ message_id: number }> =>
-  ctx.tg.call("copyMessage", { chat_id: chatId, from_chat_id: d.fromChat, message_id: d.messageId, protect_content: d.protect });
+  ctx.tg.call("copyMessage", { chat_id: chatId, from_chat_id: d.fromChat, message_id: d.messageId, protect_content: d.protect, reply_markup: d.markup });
 
 const summary = (j: Job, state: Summary["state"], error?: string): Summary =>
-  ({ id: j.id, audience: j.audience, total: j.total, sent: j.sent, unreachable: j.unreachable, failed: j.failed, state, error });
+  ({ id: j.id, audience: j.audience, total: j.total, sent: j.sent, unreachable: j.unreachable, failed: j.failed, state, error, excerpt: j.excerpt });
 
 /** One for the whole bot, so broadcasts go out one after another and share one speed limit. */
 export class Broadcast extends DurableObject<Env> {
@@ -51,7 +55,7 @@ export class Broadcast extends DurableObject<Env> {
   }
 
   /** Queue a broadcast. Asking twice for the same message sends it once. */
-  async start(draft: Draft, to: { adminId: number; chatId: number; lang: Lang; audience: Audience; total: number }): Promise<void> {
+  async start(draft: Draft, to: { adminId: number; chatId: number; lang: Lang; audience: Audience; total: number; excerpt?: string }): Promise<void> {
     const mark = `${draft.fromChat}:${draft.messageId}`;
     if ((await this.ctx.storage.get("last_message")) === mark) return;
     if ((await this.jobs()).some(([, j]) => `${j.fromChat}:${j.messageId}` === mark)) return;
@@ -70,11 +74,12 @@ export class Broadcast extends DurableObject<Env> {
     return true;
   }
 
-  async status(): Promise<{ current: Summary | null; queued: number; last: Summary | null }> {
+  async status(): Promise<{ current: Summary | null; queued: number; last: Summary | null; history: Summary[] }> {
     const jobs = await this.jobs();
     return {
       current: jobs.length ? summary(jobs[0][1], "sending") : null, queued: Math.max(0, jobs.length - 1),
       last: (await this.ctx.storage.get<Summary>("last")) ?? null,
+      history: (await this.ctx.storage.get<Summary[]>("history")) ?? [],
     };
   }
 
@@ -144,7 +149,8 @@ export class Broadcast extends DurableObject<Env> {
 
     if (state === "sending" && !wait && users.length < PER_RUN) state = "done";
     if (state === "sending") return wait;
-    await storage.put("last", summary(job, state, error));
+    const result = summary(job, state, error);
+    await storage.put({ last: result, history: [result, ...((await storage.get<Summary[]>("history")) ?? [])].slice(0, HISTORY) });
     await storage.delete([key, `stop:${job.id}`]);
     await this.report(ctx, job, state, error);
     return null;

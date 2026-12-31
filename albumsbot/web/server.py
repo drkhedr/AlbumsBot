@@ -460,6 +460,10 @@ async def admin_edit_album(request: web.Request) -> web.Response:
         changes["title"] = fields["title"]
     if "year" in fields:
         changes["year"] = _int(fields["year"], "year", False)
+    if "artist_id" in fields:
+        changes["artist_id"] = _int(fields["artist_id"], "artist_id")
+        if not await request.app[DB].get_artist(changes["artist_id"]):
+            return _json_error(400, "Artist not found")
     if upload:
         changes["cover_file_id"] = await _upload_photo(request, upload, f"💿 {fields.get('title', '')}")
     await request.app[DB].update_album(int(request.match_info["id"]), **changes)
@@ -495,6 +499,40 @@ async def admin_add_song(request: web.Request) -> web.Response:
     song_id = await db.add_song(album_id, title, media.file_id, media.file_unique_id,
                                 getattr(media, "duration", None), _int(fields.get("track_no"), "track_no", False))
     return web.json_response({"id": song_id, "title": title})
+
+
+async def _song_ids(request: web.Request) -> tuple[dict, list[int]]:
+    body = await request.json()
+    ids = body.get("song_ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or len(ids) > 2000:
+        raise web.HTTPBadRequest(text="song_ids must be a list of at most 2000 ids")
+    return body, [_int(i, "song_ids") for i in ids]
+
+
+@routes.put("/api/admin/albums/{id}/order")
+async def admin_order_songs(request: web.Request) -> web.Response:
+    """Body {"song_ids": [...]}: all songs of the album in their new order."""
+    _, ids = await _song_ids(request)
+    if not await request.app[DB].order_songs(int(request.match_info["id"]), ids):
+        return _json_error(409, "The songs of this album have changed meanwhile. Open the album again.")
+    return web.json_response({"ok": True})
+
+
+@routes.post("/api/admin/songs/move")
+async def admin_move_songs(request: web.Request) -> web.Response:
+    db = request.app[DB]
+    body, ids = await _song_ids(request)
+    album_id = _int(body.get("album_id"), "album_id")
+    if not await db.get_album(album_id):
+        return _json_error(404, "Album not found")
+    return web.json_response({"moved": await db.move_songs(ids, album_id)})
+
+
+@routes.post("/api/admin/songs/delete")
+async def admin_delete_songs(request: web.Request) -> web.Response:
+    _, ids = await _song_ids(request)
+    await request.app[DB].delete_songs(ids)
+    return web.json_response({"ok": True})
 
 
 @routes.patch("/api/admin/songs/{id}")

@@ -152,3 +152,25 @@ async def test_send_rate_limit_and_body_limits(client, catalog):
     r = await client.post("/api/send", headers=headers(USER_ID + 2), data=b"x" * (70 * 1024),
                           skip_auto_headers=["Content-Type"])
     assert r.status == 413
+
+
+async def test_admin_sorts_moves_and_deletes_songs(client, db, catalog):
+    h = headers(ADMIN_ID)
+    album, other, ids = catalog["album"], catalog["other_album"], catalog["songs"]
+
+    async def order(album_id):
+        return [s["id"] for s in await db.list_songs(album_id)]
+
+    new = ids[::-1]
+    assert (await client.put(f"/api/admin/albums/{album}/order", headers=h, json={"song_ids": new})).status == 200
+    assert await order(album) == new
+    for bad in (new[1:], new[1:] + [new[1]], new + [999]):
+        assert (await client.put(f"/api/admin/albums/{album}/order", headers=h, json={"song_ids": bad})).status == 409
+    r = await client.post("/api/admin/songs/move", headers=h, json={"song_ids": [ids[4], ids[2]], "album_id": other})
+    assert await r.json() == {"moved": 2}
+    assert await order(other) == [ids[4], ids[2]]
+    assert (await client.post("/api/admin/songs/move", headers=h, json={"song_ids": [ids[0]], "album_id": 999})).status == 404
+    assert (await client.post("/api/admin/songs/delete", headers=h, json={"song_ids": [ids[4], ids[0]]})).status == 200
+    assert await order(other) == [ids[2]] and ids[0] not in await order(album)
+    assert (await client.post("/api/admin/songs/delete", headers=h, json={"song_ids": "x"})).status == 400
+    assert (await client.post("/api/admin/songs/delete", headers=headers(USER_ID), json={"song_ids": ids})).status == 403

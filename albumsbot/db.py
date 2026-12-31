@@ -251,6 +251,29 @@ class Database:
     async def delete_song(self, song_id: int) -> None:
         await self._write("DELETE FROM songs WHERE id = ?", (song_id,))
 
+    async def order_songs(self, album_id: int, ids: list[int]) -> bool:
+        """Number the album's songs 1, 2, 3… in the given order; False when ``ids`` isn't exactly its songs."""
+        have = {s["id"] for s in await self.list_songs(album_id)}
+        if len(ids) != len(have) or set(ids) != have:
+            return False
+        await self.conn.executemany("UPDATE songs SET track_no = ? WHERE id = ?", [(i, s) for i, s in enumerate(ids, 1)])
+        await self.conn.commit()
+        return True
+
+    async def move_songs(self, ids: list[int], album_id: int) -> int:
+        """Move songs to the end of another album, in the given order. Returns how many moved."""
+        have = await self.list_songs(album_id)
+        last = max((s["track_no"] for s in have), default=0)
+        ids = [i for i in ids if i not in {s["id"] for s in have}]
+        await self.conn.executemany("UPDATE songs SET album_id = ?, track_no = ? WHERE id = ?",
+                                    [(album_id, last + i, s) for i, s in enumerate(ids, 1)])
+        await self.conn.commit()
+        return len(ids)
+
+    async def delete_songs(self, ids: list[int]) -> None:
+        await self.conn.executemany("DELETE FROM songs WHERE id = ?", [(i,) for i in ids])
+        await self.conn.commit()
+
     async def _update(self, table: str, row_id: int, fields: dict, allowed: set[str]) -> None:
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
