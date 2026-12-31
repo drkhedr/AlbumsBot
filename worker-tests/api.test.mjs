@@ -22,6 +22,17 @@ test("pages are served with security headers", async () => {
   assert.equal((await bot.fetch("/app/nope")).status, 404);
 });
 
+test("the font is served and kept by the browser", async () => {
+  const r = await bot.fetch("/app/static/fonts/plex-arabic-400.woff2");
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("Content-Type"), "font/woff2");
+  assert.match(r.headers.get("Cache-Control"), /immutable/);
+  assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0, 4).toString(), "wOF2");
+  const missing = await bot.fetch("/app/static/fonts/nope.woff2");
+  assert.equal(missing.status, 404);
+  assert.doesNotMatch(missing.headers.get("Cache-Control") ?? "", /immutable/);
+});
+
 test("login data is checked", async () => {
   const call = async (data) => {
     const r = await bot.fetch("/api/me", { headers: { "X-Telegram-Init-Data": data } });
