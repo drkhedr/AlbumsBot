@@ -51,6 +51,16 @@ export class Telegram {
     return data.result;
   }
 
+  photo(chatId: number, photo: File, caption: string, markup?: Markup): Promise<Message> {
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    form.set("caption", caption);
+    form.set("parse_mode", "HTML");
+    if (markup) form.set("reply_markup", JSON.stringify(markup));
+    form.set("photo", photo);
+    return this.send("sendPhoto", { body: form });
+  }
+
   message(chatId: number, text: string, markup?: Markup, extra: Record<string, unknown> = {}): Promise<Message> {
     return this.call("sendMessage", { chat_id: chatId, text, parse_mode: "HTML", reply_markup: markup, ...extra });
   }

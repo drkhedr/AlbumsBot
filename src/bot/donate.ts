@@ -135,11 +135,14 @@ export async function replyToSupport(ctx: Ctx, chat: number, uid: number, text: 
 
 // ---- admin panel -------------------------------------------------------------------------
 
+/** The real balance also reflects withdrawals. Without an answer from Telegram (null) the rest is still useful. */
+export const starBalance = (ctx: Ctx): Promise<number | null> =>
+  ctx.tg.call<{ amount: number }>("getMyStarBalance").then((b) => b.amount, () => null);
+
 export async function donationsView(ctx: Ctx, page = 0): Promise<View> {
   const { t } = ctx;
   const [sum, rows] = [await ctx.db.donationTotals(), await ctx.db.listDonations(PAGE_SIZE + 1, page * PAGE_SIZE)];
-  // The real balance also reflects withdrawals. Without an answer from Telegram the rest is still useful.
-  const balance = await ctx.tg.call<{ amount: number }>("getMyStarBalance").then((b) => b.amount, () => null);
+  const balance = await starBalance(ctx);
   const shown = rows.slice(0, PAGE_SIZE);
   const text = [
     t("adm_donations", { ...sum }),
@@ -162,15 +165,17 @@ export async function askRefund(ctx: Ctx, id: number): Promise<View | null> {
     kb([btn(ctx.t("adm_refund_yes"), adm("refund_ok", "", id)), btn(ctx.t("adm_keep"), adm("del_no"))])];
 }
 
-export async function refund(ctx: Ctx, id: number): Promise<string> {
+/** Give a donation back. ``text`` tells the admin how it went, as HTML. */
+export async function refundDonation(ctx: Ctx, id: number): Promise<{ ok: boolean; text: string }> {
   const d = await ctx.db.getDonation(id);
-  if (!d || d.refunded_at) return ctx.t("adm_refund_gone");
+  if (!d || d.refunded_at) return { ok: false, text: ctx.t("adm_refund_gone") };
   try {
     await ctx.tg.call("refundStarPayment", { user_id: d.user_id, telegram_payment_charge_id: d.charge_id });
   } catch (e) {
     if (!(e instanceof TelegramError)) throw e;
-    if (!e.message.includes("CHARGE_ALREADY_REFUNDED")) return ctx.t("adm_refund_failed", { error: esc(e.message) });
+    if (!e.message.includes("CHARGE_ALREADY_REFUNDED")) return { ok: false, text: ctx.t("adm_refund_failed", { error: esc(e.message) }) };
   }
   await ctx.db.markRefunded(d.charge_id);
-  return ctx.t("adm_refund_done", { n: d.amount });
+  return { ok: true, text: ctx.t("adm_refund_done", { n: d.amount }) };
 }
+export const refund = async (ctx: Ctx, id: number): Promise<string> => (await refundDonation(ctx, id)).text;
