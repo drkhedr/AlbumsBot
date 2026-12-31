@@ -138,7 +138,7 @@ albumsbot/
   handlers/admin.py  admin chat flows
   web/server.py    Mini App API (user + admin) and static files
   web/auth.py      Telegram initData signature check
-webapp/            the Mini App (index.html, static/app.js, static/style.css), used by both versions
+webapp/            the Mini App (index.html, static/app.js, static/admin.js for the admin panel, static/style.css), used by both versions
 deploy.sh          one-line server installer
 src/               the Cloudflare version (Worker, D1, Durable Objects); wrangler.jsonc configures it
 ```
@@ -269,7 +269,15 @@ When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app 
 6. **🗄 Backup now** or `/backup`: get the database file right away.
 7. While browsing as an admin you'll see 🗑 buttons to delete songs, albums and artists, and **➕ Add songs** on each album.
 
-The Mini App's **Admin** tab has the same features plus editing titles, years, track numbers and covers, and multi-file upload (up to 50 MB per file, Telegram's limit for bots).
+The Mini App's **Admin** tab does the same and more, in five sections:
+
+- **Overview:** songs delivered over 7, 30 or 90 days compared with the period before (drag along the chart to read each day), new people, donated Stars, the most requested songs and albums, and what needs attention, such as albums without a cover or an overdue backup. **Stars donated** opens the donations, with refunds.
+- **Music:** artists and albums with their pictures. In an album, drag songs into order, tap one to edit it, or select several to move or delete them. Uploads (up to 50 MB per file, Telegram's limit for bots) show their titles for checking first, then the progress of each file, and go on while you use other parts of the app.
+- **People:** find, group and sort users, see what someone received, message or block them.
+- **Broadcast:** write with formatting buttons and a live preview, add a picture and a button that opens an album, test it in your own chat, then send. Past broadcasts are listed below.
+- **Settings:** the welcome message in both languages, and backups.
+
+The server version has Music and Settings, and an Overview of the last 14 days.
 
 ## Backups and restore
 

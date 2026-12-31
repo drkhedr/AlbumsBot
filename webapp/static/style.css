@@ -79,23 +79,10 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .row.end { justify-content: flex-end; }
 .empty { text-align: center; color: var(--hint); padding: 40px 10px; }
 
-/* admin */
-.stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-.stat { background: var(--section); border-radius: var(--radius); padding: 12px; }
-.stat .v { font-size: 24px; font-weight: 700; }
-.stat .l { color: var(--hint); font-size: 13px; }
-.bars { display: flex; align-items: flex-end; gap: 4px; height: 110px; background: var(--section); border-radius: var(--radius); padding: 12px; }
-.bars div { flex: 1; background: var(--accent); border-radius: 4px 4px 0 0; min-height: 2px; position: relative; }
-.bars div span { position: absolute; bottom: -18px; left: 50%; transform: translateX(-50%); font-size: 10px; color: var(--hint); }
 .form { background: var(--section); border-radius: var(--radius); padding: 12px; display: grid; gap: 10px; }
 .form label { display: grid; gap: 4px; font-size: 13px; color: var(--hint); }
 .form input, .form select, .form textarea, .sheet input, .sheet select { border: 1px solid var(--bg2); background: var(--bg2); border-radius: 10px;
   padding: 9px 11px; color: var(--text); width: 100%; }
-.progress { font-size: 13px; color: var(--hint); white-space: pre-line; }
-.segmented { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
-.segmented button { border: 0; padding: 7px 12px; border-radius: 20px; background: var(--section); cursor: pointer; }
-.segmented button.active { background: var(--accent); color: var(--accent-text); }
-
 .toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); background: rgba(20,20,20,.9); color: #fff;
   padding: 10px 16px; border-radius: 12px; z-index: 20; max-width: 90vw; text-align: center; }
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: grid; align-items: end; z-index: 15; }
@@ -154,24 +141,3 @@ body.has-video .toast { bottom: auto; top: calc(12px + var(--top)); }
 .has-player main { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
 .has-player .toast { bottom: calc(122px + env(safe-area-inset-bottom)); }
 .toast { white-space: pre-line; }
-
-/* admin: users and broadcast */
-.user-tools { display: flex; gap: 8px; margin-bottom: 10px; }
-.user-tools input, .user-tools select { min-width: 0; border: 0; border-radius: 12px; padding: 10px 14px; background: var(--section); color: var(--text); }
-.user-tools input { flex: 1; }
-button.user { width: 100%; border: 0; border-bottom: 1px solid var(--bg2); background: none; text-align: start; cursor: pointer; }
-button.user .name, button.user .hint { display: block; }
-[dir="ltr"] button.user .name, [dir="ltr"] .form h1 { text-align: left; }
-[dir="rtl"] button.user .name, [dir="rtl"] .form h1 { text-align: right; }
-.badge { flex: none; font-size: 12px; font-weight: 600; color: var(--hint); }
-.badge.danger { color: var(--danger); }
-.more { margin-top: 10px; background: var(--section) !important; }
-.form h1 { margin: 0; overflow-wrap: anywhere; }
-.form .sub { margin: 0; }
-.fact { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
-.fact span { color: var(--hint); }
-.fact a { color: var(--link); }
-#bc-status .form { margin-bottom: 12px; }
-#bc-status progress { width: 100%; accent-color: var(--accent); }
-#bc-confirm { display: grid; gap: 10px; }
-.sub.small { font-size: 13px; margin-top: 8px; }
