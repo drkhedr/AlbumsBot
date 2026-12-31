@@ -5,7 +5,8 @@ import { type Ctx, makeContext, withLang } from "./context.ts";
 import type { Audience } from "./db.ts";
 import { esc, type Lang } from "./i18n.ts";
 import { adm, btn, kb } from "./keyboards.ts";
-import { type Markup, type Message, retrying, sleep, TelegramError } from "./telegram.ts";
+import { fill, placeholdersIn, valuesFor } from "./placeholders.ts";
+import { htmlText, type Markup, type Message, retrying, sleep, TelegramError } from "./telegram.ts";
 
 const PER_RUN = 35; // users per run; with the progress messages it stays below the free plan's 50 outgoing requests
 const PACE_MS = 40; // at most 25 a second: Telegram allows about 30, and people keep using the bot meanwhile
@@ -14,7 +15,13 @@ const PROGRESS_MS = 10_000;
 const HISTORY = 20;
 
 /** ``markup``: Telegram leaves buttons out of copies, so they are added again to each one. */
-export interface Draft { fromChat: number; messageId: number; protect: boolean; markup?: Markup }
+export interface Draft { fromChat: number; messageId: number; protect: boolean; markup?: Markup;
+  /** Set only when the text has placeholders: the text (or a picture's or file's caption) as HTML, filled in for each person. */
+  personal?: { html: string; caption: boolean; options?: Record<string, unknown> } }
+
+/** ``caption``: the text belongs to a picture or file. */
+export const personalText = (html: string, caption: boolean, options?: Record<string, unknown>): Draft["personal"] =>
+  (placeholdersIn(html).size ? { html, caption, options } : undefined);
 interface Job extends Draft {
   id: number; adminId: number; chatId: number; lang: Lang; audience: Audience; total: number; startedAt: string;
   excerpt?: string; // the start of the text, for the list of past broadcasts
@@ -39,6 +46,8 @@ const isHopeless = (e: unknown): boolean => e instanceof TelegramError
 export const draftOf = (ctx: Ctx, m: Message): Draft => ({
   fromChat: m.chat.id, messageId: m.message_id,
   protect: ctx.cfg.protect && !!(m.audio || m.document?.mime_type?.startsWith("audio/")),
+  personal: personalText(m.text ? htmlText(m.text, m.entities) : htmlText(m.caption ?? "", m.caption_entities), !m.text,
+    m.text ? { link_preview_options: m.link_preview_options } : { show_caption_above_media: m.show_caption_above_media }),
 });
 
 /** Send a copy of a message, without a "forwarded from" line. Works for text, pictures, videos, files… */
@@ -47,6 +56,15 @@ export const copyMessage = (ctx: Ctx, chatId: number, d: Draft): Promise<{ messa
 
 const summary = (j: Job, state: Summary["state"], error?: string): Summary =>
   ({ id: j.id, audience: j.audience, total: j.total, sent: j.sent, unreachable: j.unreachable, failed: j.failed, state, error, excerpt: j.excerpt });
+
+/** Send the message with a person's own values. Pictures and files are copies with a new caption. */
+export function sendPersonal(ctx: Ctx, chatId: number, d: Draft, values: ReturnType<typeof valuesFor>): Promise<{ message_id: number }> {
+  const { html, caption, options } = d.personal!;
+  const text = fill(html, values);
+  const common = { chat_id: chatId, parse_mode: "HTML", protect_content: d.protect, reply_markup: d.markup, ...options };
+  return caption ? ctx.tg.call("copyMessage", { ...common, from_chat_id: d.fromChat, message_id: d.messageId, caption: text })
+    : ctx.tg.call("sendMessage", { ...common, text });
+}
 
 /** One for the whole bot, so broadcasts go out one after another and share one speed limit. */
 export class Broadcast extends DurableObject<Env> {
@@ -101,6 +119,7 @@ export class Broadcast extends DurableObject<Env> {
     const ctx = withLang(await makeContext(this.env), job.lang);
     const { storage } = this.ctx;
     const users = await ctx.db.audiencePage(job.audience, job.adminId, job.startedAt, job.cursor, PER_RUN);
+    const personal = job.personal && await this.values(ctx, job, users);
     await this.showProgress(ctx, job);
     const unreachable: number[] = [];
     let state: Summary["state"] = "sending";
@@ -115,7 +134,7 @@ export class Broadcast extends DurableObject<Env> {
       job.cursor = id;
       await storage.put(key, job);
       try {
-        await copyMessage(ctx, id, job);
+        await (personal ? sendPersonal(ctx, id, job, personal(id)) : copyMessage(ctx, id, job));
         job.sent++;
         job.problems = 0;
       } catch (e) {
@@ -151,9 +170,23 @@ export class Broadcast extends DurableObject<Env> {
     if (state === "sending") return wait;
     const result = summary(job, state, error);
     await storage.put({ last: result, history: [result, ...((await storage.get<Summary[]>("history")) ?? [])].slice(0, HISTORY) });
-    await storage.delete([key, `stop:${job.id}`]);
+    await storage.delete([key, `stop:${job.id}`, `songs:${job.id}`]);
     await this.report(ctx, job, state, error);
     return null;
+  }
+
+  /** Looks up the placeholder values of these users with a few queries in all, not some for each user. */
+  private async values(ctx: Ctx, job: Job, users: number[]): Promise<(id: number) => ReturnType<typeof valuesFor>> {
+    const used = placeholdersIn(job.personal!.html);
+    if (used.has("invite_link") && !ctx.botName) throw new Error("the bot's name is not known yet");
+    const people = new Map((await ctx.db.recipients(users, used.has("invite_link"))).map((r) => [r.id, r]));
+    let songs: Record<number, number> = {};
+    if (used.has("songs")) { // counted once per broadcast, because that reads the whole table
+      const key = `songs:${job.id}`;
+      songs = (await this.ctx.storage.get<typeof songs>(key)) ?? await ctx.db.songCounts();
+      await this.ctx.storage.put(key, songs);
+    }
+    return (id) => valuesFor(ctx, people.get(id)!, songs[id] ?? 0);
   }
 
   private async showProgress(ctx: Ctx, job: Job): Promise<void> {
