@@ -123,6 +123,14 @@ async def test_security_headers(client):
     assert (await client.get("/api/artists")).headers["Content-Security-Policy"]  # also on errors
 
 
+async def test_fonts_are_served_and_cached(client):
+    r = await client.get("/app/static/fonts/plex-arabic-400.woff2")
+    assert r.status == 200 and "immutable" in r.headers["Cache-Control"]
+    assert (await r.read())[:4] == b"wOF2"
+    r = await client.get("/app/static/fonts/nope.woff2")
+    assert r.status == 404 and "Cache-Control" not in r.headers
+
+
 async def test_expired_session_message(client):
     old = sign_init_data({"auth_date": str(int(time.time()) - 7200),
                           "user": json.dumps({"id": USER_ID})}, TOKEN)

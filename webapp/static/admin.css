@@ -179,7 +179,7 @@ button.line:active { background: var(--line); }
 .tools { display: flex; border-bottom: 1px solid var(--line); padding: 2px 6px; }
 .tools button { flex: 1; max-width: 56px; height: 42px; border: 0; background: none; border-radius: 8px; display: grid; place-items: center; font-size: 18px; }
 .tools button:active { background: var(--line); }
-.t-b { font-weight: 800; } .t-i { font-style: italic; font-family: Georgia, serif; } .t-u { text-decoration: underline; } .t-s { text-decoration: line-through; }
+.t-b { font-weight: 800; } .t-i { font-style: italic; } .t-u { text-decoration: underline; } .t-s { text-decoration: line-through; }
 .t-tg-spoiler { padding: 0 8px; border-radius: 4px; background: repeating-conic-gradient(var(--hint) 0 25%, transparent 0 50%) 0 0 / 4px 4px; color: transparent; }
 .adm .chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; cursor: pointer; }
 .adm .chip svg { width: 20px; height: 20px; }

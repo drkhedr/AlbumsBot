@@ -139,6 +139,7 @@ albumsbot/
   web/server.py    Mini App API (user + admin) and static files
   web/auth.py      Telegram initData signature check
 webapp/            the Mini App (index.html, static/app.js, static/admin.js for the admin panel, static/style.css), used by both versions
+webapp/static/fonts/  IBM Plex Sans Arabic, the app's font (SIL Open Font License)
 deploy.sh          one-line server installer
 src/               the Cloudflare version (Worker, D1, Durable Objects); wrangler.jsonc configures it
 ```
