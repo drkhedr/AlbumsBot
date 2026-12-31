@@ -150,9 +150,10 @@
         ${html}<p class="problem" role="alert" hidden></p>${ok ? `<button class="btn block" data-submit>${ok}</button>` : ""}${after}</form>`;
       let result = null;
       const previous = openSheet;
-      const self = { el: d, close(value = null) { result = value; d.close(); } };
+      // The dialog's "close" event comes a moment later, but whoever closes it may go on to another screen at once.
+      const self = { el: d, close(value = null) { result = value; if (openSheet === self) openSheet = previous; d.close(); } };
       const problem = (e) => { if (e.session) return d.close(); notify("error"); const p = d.querySelector(".problem"); p.textContent = e.message; p.hidden = false; };
-      d.addEventListener("close", () => { openSheet = previous; d.remove(); app.updateBackButton(); resolve(result); });
+      d.addEventListener("close", () => { if (openSheet === self) openSheet = previous; d.remove(); app.updateBackButton(); resolve(result); });
       d.addEventListener("click", (e) => { if (e.target === d) d.close(); }); // the backdrop
       on(d, { dismiss: () => d.close() });
       d.addEventListener("click", async (e) => {
@@ -456,11 +457,12 @@
 
   // ---- one album -----------------------------------------------------------------------
   async function album(el, { id }) {
-    const al = await get(app.state.canManage ? `/api/admin/albums/${id}` : `/api/albums/${id}`);
+    const albumPath = app.state.canManage ? `/api/admin/albums/${id}` : `/api/albums/${id}`;
+    const al = await get(albumPath);
     let songs = al.songs;
     let selecting = false;
     const selected = new Set();
-    const hint = (s) => [app.fmtDur(s.duration), s.downloads === undefined ? "" : T("a_times", { n: s.downloads })].filter(Boolean).join(T("a_comma"));
+    const hint = (s) => [app.fmtDur(s.duration), s.video ? T("a_has_video") : "", s.downloads === undefined ? "" : T("a_times", { n: s.downloads })].filter(Boolean).join(T("a_comma"));
 
     el.innerHTML = `${header(esc(al.title), { sub: `<bdi>${esc(al.artist_name)}</bdi>${al.year ? T("a_comma") + al.year : ""}`, actions: round("menu", "more", T("a_options")) })}
       <div class="album-top"><label class="cover-pick">${al.cover_url ? app.cover("album", al) : `<span class="cover blank">${ICON.image}</span>`}<span>${T(al.cover_url ? "a_change_cover" : "a_add_cover")}</span>
@@ -524,24 +526,42 @@
 
     function songSheet(s) {
       const at = songs.findIndex((x) => x.id === s.id);
+      const videos = s.video !== undefined; // the server version has none
       return sheet({ title: s.title, ok: T("save"),
         html: `${s.downloads === undefined ? "" : `<p class="hint">${[app.fmtDur(s.duration), T("a_sent_times", { n: s.downloads })].filter(Boolean).join(T("a_comma"))}</p>`}
           ${field(T("title"), `<input name="title" required maxlength="200" dir="auto" value="${esc(s.title)}">`)}
-          ${field(T("a_position", { n: songs.length }), `<input name="position" type="number" inputmode="numeric" min="1" max="${songs.length}" required value="${at + 1}">`)}`,
-        after: `<div class="menu">${s.play_url ? menuItem("play", T("play")) : ""}${menuItem("send", T("a_send_me"))}${app.state.botUsername ? menuItem("share", T("a_share")) : ""}
+          ${field(T("a_position", { n: songs.length }), `<input name="position" type="number" inputmode="numeric" min="1" max="${songs.length}" required value="${at + 1}">`)}
+          ${videos ? field(T("a_video_link"), `<input name="video_url" inputmode="url" dir="ltr" autocomplete="off" autocapitalize="off" placeholder="https://youtu.be/…" value="${esc(s.video?.url ?? "")}">`) : ""}`,
+        after: `${videos ? `<div class="menu">${menuItem("video-ask", T(s.video?.file ? "a_video_replace" : "a_video_add"))}${s.video?.file ? menuItem("video-remove", T("a_video_remove"), "danger") : ""}</div>` : ""}
+          <div class="menu">${s.play_url ? menuItem("play", T("play")) : ""}${menuItem("send", T("a_send_me"))}${app.state.botUsername ? menuItem("share", T("a_share")) : ""}
             ${menuItem("move", T("a_move_album"))}${menuItem("remove", T("a_delete_song"), "danger")}</div>`,
         acts: {
           play: (x, d) => { d.close(); Player.tap(songs.map((y) => ({ ...y, artist: al.artist_name, album: al.title, cover: al.cover_url })), s.id); },
           send: async (x, d) => { x.disabled = true; try { await api("/api/send", { method: "POST", body: { song_ids: [s.id] } }); } finally { x.disabled = false; } d.close(); toast(T("sent", { n: 1 })); },
           share: (x, d) => { d.close(); app.share("song", s.id, `🎵 ${s.title} – ${al.artist_name}`); },
+          // The file goes through the chat: Telegram allows far bigger files there than an app may upload.
+          "video-ask": async (x, d) => {
+            await change(`/api/admin/songs/${s.id}/video/ask`, "POST");
+            d.close();
+            if (await confirmBox(T("a_video_asked"))) tg?.close?.();
+          },
+          "video-remove": async (x, d) => {
+            if (!(await confirmBox(T("a_confirm_video_remove")))) return;
+            await change(`/api/admin/songs/${s.id}/video`, "DELETE");
+            d.close(); toast(T("deleted")); top().y = window.scrollY; render();
+          },
           move: (x, d) => { d.close(); moveSelected([s.id]).catch(failure); },
           remove: async (x, d) => { if (await removeSongs([s])) d.close(); },
         },
         submit: async (fd) => {
+          const edits = {};
           const title = fd.get("title").trim();
-          if (title !== s.title) {
-            await change(`/api/admin/songs/${s.id}`, "PATCH", { title });
-            songs = songs.map((x) => (x.id === s.id ? { ...x, title } : x));
+          const link = (fd.get("video_url") ?? "").trim();
+          if (title !== s.title) edits.title = title;
+          if (videos && link !== (s.video?.url ?? "")) edits.video_url = link;
+          if (Object.keys(edits).length) {
+            await change(`/api/admin/songs/${s.id}`, "PATCH", edits);
+            songs = (await get(albumPath)).songs;
           }
           const to = +fd.get("position") - 1;
           if (to !== at) reorder(moveTo(at, to)); else { draw(); toast(T("saved")); }

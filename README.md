@@ -14,6 +14,7 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Browse artists → albums → songs | ✅ (paginated) | ✅ (cover grid) |
 | Play songs without leaving the app (Cloudflare version) | | ✅ ▶️ button, player bar with pause, seek and next song |
 | Get one song | ✅ tap the song | ✅ ⬇️ button |
+| Song videos: a link, a video file, or both (Cloudflare version) | ✅ 🎬 / ▶️ buttons under the song | ✅ 🎬 Video; YouTube plays in a pop-up |
 | Get a whole album | ✅ "Get all N songs" | ✅ "Get all" / main button |
 | Pick several songs or albums at once | | ✅ checkboxes |
 | Protected songs (no forwarding or saving) | ✅ | ✅ |
@@ -24,6 +25,7 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Admin: find, view, block and message users (Cloudflare version) | ✅ `/users` | ✅ 👥 Users |
 | Admin: broadcast to all users (Cloudflare version) | ✅ `/broadcast`, any kind of message | ✅ 📣 Broadcast, text |
 | Admin: add artist / album / songs | ✅ guided steps, send or forward audio files | ✅ forms, multi-file upload |
+| Admin: add videos to songs (Cloudflare version) | ✅ 🎬 Videos in the album, send a link or a video | |
 | Admin: edit / delete | ✅ 🗑 buttons while browsing | ✅ edit and delete |
 | Arabic and English, detected automatically | ✅ `/language` to switch | ✅ ع / EN button, right-to-left layout |
 | Admin: edit the /start message (per language) | ✅ ✏️ Start message EN / AR | ✅ ⚙️ Settings |
@@ -35,6 +37,7 @@ Notes:
 - Songs are stored on Telegram's servers (the bot keeps each file's `file_id`), so delivery is instant and the server needs no media storage. A full album is sent as groups of up to 10 audio files.
 - **Protected content:** songs are sent with Telegram's content protection, so they can't be forwarded or saved (`PROTECT_CONTENT=0` turns this off). To share, users tap **🔗 Share**, which shares a link instead: `https://t.me/<your_bot>?start=song_12` sends that song when opened, `?start=album_3` opens the album and `?start=artist_1` opens the artist. Protection stops forwarding and saving inside Telegram; it can't stop someone recording their screen or sound.
 - **Playing in the app (Cloudflare version):** the Worker streams the song from Telegram through a signed link that is valid for one song and 6 hours. There is no download button, but the audio does reach the listener's device, so this protects less than a protected chat message: someone with technical skills can save it. The sound stops when the app is closed. Plays aren't counted in the statistics.
+- **Song videos (Cloudflare version):** each song can have a video link and a video file. Open the album in the chat, tap **🎬 Videos**, choose the song and send a link, a video, or both. The file stays on Telegram like the songs, so its size doesn't matter, it's delivered at once and it's protected the same way. YouTube links play in a pop-up inside the app; if a video's owner doesn't allow that, the pop-up's **Open in YouTube** button still works. Other links open normally. Videos aren't counted in the statistics.
 - **Languages:** every user sees the bot and the Mini App in Arabic or English, picked from their Telegram app language (Arabic for any `ar*` code, English otherwise). `/language` in the chat, or the ع / EN button next to the app's search bar, overrides it; choosing **Auto** goes back to detection. The choice is saved per user and shared by the chat and the app. The bot's command menu is translated too.
 - Everything lives in one SQLite file (or a D1 database on Cloudflare). A compressed copy is sent to every admin as a silent message (no notification sound) every 24 hours by default (`BACKUP_INTERVAL_HOURS`), and on demand with `/backup`.
 - **Donations (Cloudflare version):** listeners can support the bot with Telegram Stars, with preset amounts or their own (`/donate 75`, up to 10,000). Donations are voluntary and unlock nothing. `/terms` shows the terms. `/paysupport`, which Telegram requires, passes the listener's message to the admins, who can answer from the bot. Admins get a message for every donation, and **⭐ Donations** in the admin panel shows the totals, the bot's Star balance and the latest donations, with refunds. Payments are part of backups, and restoring an older backup never deletes them. Telegram asks owners of bots that take payments to turn on two-step verification.
@@ -135,7 +138,7 @@ albumsbot/
   handlers/admin.py  admin chat flows
   web/server.py    Mini App API (user + admin) and static files
   web/auth.py      Telegram initData signature check
-webapp/            the Mini App (index.html, static/app.js, static/style.css), used by both versions
+webapp/            the Mini App (index.html, static/app.js, static/admin.js for the admin panel, static/style.css), used by both versions
 deploy.sh          one-line server installer
 src/               the Cloudflare version (Worker, D1, Durable Objects); wrangler.jsonc configures it
 ```
@@ -266,7 +269,15 @@ When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app 
 6. **🗄 Backup now** or `/backup`: get the database file right away.
 7. While browsing as an admin you'll see 🗑 buttons to delete songs, albums and artists, and **➕ Add songs** on each album.
 
-The Mini App's **Admin** tab has the same features plus editing titles, years, track numbers and covers, and multi-file upload (up to 50 MB per file, Telegram's limit for bots).
+The Mini App's **Admin** tab does the same and more, in five sections:
+
+- **Overview:** songs delivered over 7, 30 or 90 days compared with the period before (drag along the chart to read each day), new people, donated Stars, the most requested songs and albums, and what needs attention, such as albums without a cover or an overdue backup. **Stars donated** opens the donations, with refunds.
+- **Music:** artists and albums with their pictures. In an album, drag songs into order, tap one to edit it, or select several to move or delete them. Uploads (up to 50 MB per file, Telegram's limit for bots) show their titles for checking first, then the progress of each file, and go on while you use other parts of the app.
+- **People:** find, group and sort users, see what someone received, message or block them.
+- **Broadcast:** write with formatting buttons and a live preview, add a picture and a button that opens an album, test it in your own chat, then send. Past broadcasts are listed below.
+- **Settings:** the welcome message in both languages, and backups.
+
+The server version has Music and Settings, and an Overview of the last 14 days.
 
 ## Backups and restore
 

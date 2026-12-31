@@ -8,6 +8,7 @@ import { type Button, type CallbackQuery, type FileInfo, htmlText, type Markup, 
 import { makeSetupKey } from "../web/auth.ts";
 import { askRefund, donationsView, refund, replyToSupport } from "./donate.ts";
 import { openBroadcast, openUsers, peopleCallback, peopleMessage } from "./people.ts";
+import { videoCallback, videoMessage } from "./videos.ts";
 import { answer, fillName, renderAlbum, renderArtist, renderHome, show, START_KEY, startKey, startTemplate, type View } from "./user.ts";
 
 function menuKb(ctx: Ctx): Markup {
@@ -224,7 +225,7 @@ export async function adminMessage(ctx: Ctx, m: Message, command: string | null)
       return true;
     }
   }
-  return peopleMessage(ctx, m, command, step, data);
+  return (await videoMessage(ctx, m, command, step, data)) || peopleMessage(ctx, m, command, step, data);
 }
 
 // ---- buttons ---------------------------------------------------------------------------
@@ -323,6 +324,12 @@ export async function adminCallback(ctx: Ctx, cb: CallbackQuery, parts: string[]
         if (artist) await startAlbum(ctx, chat, uid, artist);
       } else if (kind === "songs_artist") await askAlbum(ctx, chat, id);
       else if (kind === "songs_album") await startSongs(ctx, chat, uid, id);
+      break;
+    case "videos":
+    case "video":
+    case "video_nolink":
+    case "video_nofile":
+      notice = await videoCallback(ctx, cb, action, id, Number(rawPage) || 0);
       break;
     case "del": {
       const name = kind === "artist" ? (await db.getArtist(id))?.name

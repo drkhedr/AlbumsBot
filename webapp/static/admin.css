@@ -98,7 +98,7 @@ button.line:active { background: var(--line); }
 .adm .delta.up { color: var(--up); } .adm .delta.down { color: var(--danger); }
 .chart { position: relative; height: 150px; margin-top: 10px; padding-top: 20px; touch-action: pan-y; cursor: ew-resize; user-select: none; -webkit-user-select: none; border-radius: 6px; }
 .chart-max { position: absolute; top: 0; inset-inline-end: 0; font-size: 12px; line-height: 18px; color: var(--hint); font-variant-numeric: tabular-nums; }
-.chart .bars { height: 100%; padding: 0; background: none; border-radius: 0; gap: 3px; border-block: 1px solid var(--line); }
+.chart .bars { display: flex; align-items: flex-end; height: 100%; gap: 3px; border-block: 1px solid var(--line); }
 .chart .bars.dense { gap: 1px; }
 .chart .bars i { flex: 1; min-width: 0; height: calc(var(--h) * 100%); min-height: 3px; background: var(--accent); border-radius: 3px 3px 0 0; }
 .chart .bars.dense i { border-radius: 1.500px 1.500px 0 0; }
@@ -152,7 +152,7 @@ button.line:active { background: var(--line); }
 .adm-sheet { width: 100%; max-width: 560px; max-height: min(88dvh, 100dvh - var(--top) - 12px); margin: auto auto 0; padding: 0; border: 0; border-radius: 20px 20px 0 0; background: var(--bg2); color: var(--text); overflow-y: auto; overscroll-behavior: contain; animation: adm-sheet .22s cubic-bezier(.2,.8,.2,1); }
 .adm-sheet::backdrop { background: rgba(0,0,0,.45); }
 @keyframes adm-sheet { from { transform: translateY(40%); opacity: .4; } }
-.adm-sheet form { display: grid; gap: 14px; padding: 0 16px calc(18px + env(safe-area-inset-bottom)); }
+.adm-sheet form { display: grid; gap: 14px; padding: 0 16px calc(18px + max(var(--tg-safe-area-inset-bottom, 0px), env(safe-area-inset-bottom))); }
 .adm-sheet form > * { min-width: 0; }
 .adm-sheet header { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; gap: 10px; padding: 14px 0 6px; background: var(--bg2); }
 .adm-sheet header h2 { flex: 1; min-width: 0; margin: 0; font-size: 19px; overflow-wrap: anywhere; }
@@ -167,7 +167,7 @@ button.line:active { background: var(--line); }
 
 /* people */
 .chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -12px 14px; padding: 2px 12px; scrollbar-width: none; }
-.chips button, .chip { flex: none; border: 0; border-radius: 18px; min-height: 36px; padding: 6px 14px; background: var(--section); color: var(--text); font-size: 15px; }
+.adm .chips button, .adm .chip { flex: none; border: 0; border-radius: 18px; min-height: 36px; padding: 6px 14px; background: var(--section); color: var(--text); font-size: 15px; }
 .chips button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
 .panel { background: var(--section); border-radius: var(--radius); padding: 14px; display: grid; gap: 12px; }
 .panel p { margin: 0; } .panel textarea { background: var(--bg2); resize: vertical; }
@@ -181,10 +181,10 @@ button.line:active { background: var(--line); }
 .tools button:active { background: var(--line); }
 .t-b { font-weight: 800; } .t-i { font-style: italic; font-family: Georgia, serif; } .t-u { text-decoration: underline; } .t-s { text-decoration: line-through; }
 .t-tg-spoiler { padding: 0 8px; border-radius: 4px; background: repeating-conic-gradient(var(--hint) 0 25%, transparent 0 50%) 0 0 / 4px 4px; color: transparent; }
-.chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; cursor: pointer; }
-.chip svg { width: 20px; height: 20px; }
-.chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chip button { display: grid; place-items: center; border: 0; background: none; padding: 4px; margin-inline-end: -8px; color: var(--hint); }
+.adm .chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; cursor: pointer; }
+.adm .chip svg { width: 20px; height: 20px; }
+.adm .chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adm .chip button { display: grid; place-items: center; border: 0; background: none; padding: 4px; margin-inline-end: -8px; color: var(--hint); }
 .attach { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .adm-settings .chip { margin-top: 10px; }
 .chat { border-radius: var(--radius); padding: 16px 12px; background: color-mix(in srgb, var(--accent) 16%, var(--bg2)); }
