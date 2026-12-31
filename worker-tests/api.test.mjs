@@ -46,7 +46,7 @@ test("browse, search and send", async () => {
   const album = await get(USER, "/api/albums/1");
   const { play_url, ...song } = album.songs[0];
   assert.match(play_url, /^\/api\/play\/1\?/);
-  assert.deepEqual(song, { id: 1, title: "Song 1", track_no: 1, duration: null });
+  assert.deepEqual(song, { id: 1, title: "Song 1", track_no: 1, duration: null, video: null });
   assert.equal((await get(USER, "/api/search?q=song+12")).songs[0].id, 12);
   assert.equal((await get(USER, "/api/songs/4")).album_title, "First Album");
   assert.equal((await bot.api(USER, "/api/songs/99")).status, 404);

@@ -2,7 +2,7 @@
 import { isAdmin } from "../config.ts";
 import { type Ctx, withLang } from "../context.ts";
 import type { Db } from "../db.ts";
-import { sendSongs } from "../delivery.ts";
+import { sendSongs, sendVideo } from "../delivery.ts";
 import { detect, esc, isLang, type Lang, translator } from "../i18n.ts";
 import { donate, paySupport, sendInvoice, supportMessage, parseStars } from "./donate.ts";
 import { albumsKb, artistsKb, btn, getSong, kb, nav, parsePayload, songsKb, webappButton } from "../keyboards.ts";
@@ -169,6 +169,12 @@ export async function userCallback(ctx: Ctx, cb: CallbackQuery, parts: string[])
       if (!song) return void (await answer(ctx, cb, ctx.t("song_gone"), true));
       await answer(ctx, cb, ctx.t("sending_song", { title: song.title }));
       return void (await sendSongs(ctx, uid, [song], "bot", "song"));
+    }
+    case "video": {
+      const song = await ctx.db.getSong(Number(a) || 0);
+      if (!song?.video_file_id) return void (await answer(ctx, cb, ctx.t(song ? "video_gone" : "song_gone"), true));
+      await answer(ctx, cb, ctx.t("sending_video", { title: song.title }));
+      return void (await sendVideo(ctx, uid, song));
     }
     case "all": {
       const songs = await ctx.db.listSongs(Number(a) || 0);
