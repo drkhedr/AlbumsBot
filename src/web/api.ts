@@ -1,14 +1,14 @@
 /** The Mini App's JSON API (listener and admin endpoints). */
-import { invoiceLink, MAX_STARS, parseStars } from "../bot/donate.ts";
+import { invoiceLink, MAX_STARS, parseStars, refundDonation, starBalance } from "../bot/donate.ts";
 import { startKey, defaultStart, fillName, START_KEY, startTemplate } from "../bot/user.ts";
 import { broadcaster, isUnreachable } from "../broadcast.ts";
 import { isAdmin } from "../config.ts";
 import { type Ctx, withLang } from "../context.ts";
-import { type Album, type Artist, isAudience, type Song } from "../db.ts";
+import { type Album, type Artist, isAudience, isUserFilter, type Song } from "../db.ts";
 import { sendSongs } from "../delivery.ts";
 import { detect, esc, isLang, LANGS } from "../i18n.ts";
 import { LAST_BACKUP_KEY } from "../maintenance.ts";
-import { type Message, TelegramError } from "../telegram.ts";
+import { type Markup, type Message, TelegramError } from "../telegram.ts";
 import { AuthError, safeEqual, signPath, validateInitData, type WebUser } from "./auth.ts";
 import { HttpError, json } from "./http.ts";
 import { addPiece, largeSongs, play, setPieces, withPlayUrls } from "./play.ts";
@@ -16,8 +16,10 @@ import { addPiece, largeSongs, play, setPieces, withPlayUrls } from "./play.ts";
 const MAX_UPLOAD = 50 * 1024 * 1024; // Bot API upload limit
 const MAX_PHOTO = 10 * 1024 * 1024; // Telegram's limit for photos
 const MAX_SONGS = 200;
+const MAX_EDIT = 2000; // songs an admin can sort, move or delete at once
 const MAX_TEXT = 4000; // Telegram allows 4096 characters in a message
 const USERS_PAGE = 30;
+const DONATIONS_PAGE = 20;
 const MAX_JSON = 64 * 1024;
 
 interface Req { ctx: Ctx; user: WebUser; savedLang: string | null; admin: boolean; request: Request; url: URL; id: number }
@@ -70,9 +72,9 @@ function int(raw: unknown, name: string, optional = false): number | null {
   return n;
 }
 
-function idList(raw: unknown, name: string): number[] {
+function idList(raw: unknown, name: string, max = MAX_SONGS): number[] {
   if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw) || raw.length > MAX_SONGS) throw new HttpError(400, `${name} must be a list of at most ${MAX_SONGS} ids`);
+  if (!Array.isArray(raw) || raw.length > max) throw new HttpError(400, `${name} must be a list of at most ${max} ids`);
   return raw.map((v) => int(v, name));
 }
 
@@ -86,6 +88,15 @@ function messageText(raw: unknown): string {
   if (!text) throw new HttpError(400, "Write a message first");
   if (text.length > MAX_TEXT) throw new HttpError(400, `The message is too long (max ${MAX_TEXT} characters)`);
   return text;
+}
+
+/** The button under a broadcast that opens an album in the bot. */
+async function albumButton(ctx: Ctx, raw: unknown): Promise<Markup | undefined> {
+  const id = int(raw, "album_id", true);
+  if (id === null || !ctx.botName) return undefined;
+  const album = await ctx.db.getAlbum(id);
+  if (!album) throw new HttpError(404, "Album not found");
+  return { inline_keyboard: [[{ text: `💿 ${album.title}`, url: `https://t.me/${ctx.botName}?start=album_${id}` }]] };
 }
 
 // ---- uploads to Telegram -------------------------------------------------------------------
@@ -130,7 +141,7 @@ async function addSong(r: Req): Promise<unknown> {
 
 const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/me$/, async ({ ctx, user, admin, savedLang }) => (
-    { user, is_admin: admin, can_play: true, can_message: true, can_donate: true, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
+    { user, is_admin: admin, can_manage: true, can_play: true, can_message: true, can_donate: true, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
   )],
   // Shared with the bot's /language setting.
   ["PUT", /^\/api\/me\/lang$/, async ({ ctx, user, request }) => {
@@ -189,6 +200,25 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
 
   // ---- admin ----
   ["GET", /^\/api\/admin\/stats$/, ({ ctx }) => ctx.db.stats()],
+  ["GET", /^\/api\/admin\/overview$/, async ({ ctx, url }) => {
+    const days = int(url.searchParams.get("days") ?? 30, "days");
+    const tz = int(url.searchParams.get("tz") ?? 0, "tz");
+    if (![7, 30, 90].includes(days) || Math.abs(tz) > 14 * 60) throw new HttpError(400, "days must be 7, 30 or 90");
+    const last = await ctx.db.getSetting(LAST_BACKUP_KEY);
+    return { ...(await ctx.db.overview(days, tz)), last_backup_at: last ? Number(last) : null, backup_interval_hours: ctx.cfg.backupIntervalHours };
+  }],
+  ["GET", /^\/api\/admin\/donations$/, async ({ ctx, url }) => {
+    const offset = Math.max(0, int(url.searchParams.get("offset") ?? 0, "offset"));
+    const [rows, totals, balance] = await Promise.all([ctx.db.listDonations(DONATIONS_PAGE + 1, offset),
+      offset ? null : ctx.db.donationTotals(), offset ? null : starBalance(ctx)]);
+    return { totals, balance, next: rows.length > DONATIONS_PAGE ? offset + DONATIONS_PAGE : null,
+      donations: rows.slice(0, DONATIONS_PAGE).map(({ charge_id, ...d }) => d) };
+  }],
+  ["POST", /^\/api\/admin\/donations\/(\d+)\/refund$/, async ({ ctx, id }) => {
+    const { ok, text } = await refundDonation(ctx, id);
+    if (!ok) throw new HttpError(409, text.replace(/<[^>]+>/g, ""));
+    return { ok };
+  }],
   ["GET", /^\/api\/admin\/settings$/, async ({ ctx }) => {
     const last = await ctx.db.getSetting(LAST_BACKUP_KEY);
     return {
@@ -227,13 +257,16 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/admin\/users$/, async ({ ctx, url }) => {
     const p = url.searchParams;
     const offset = Math.max(0, int(p.get("offset") ?? 0, "offset"));
-    const users = await ctx.db.listUsers({ q: (p.get("q") ?? "").slice(0, 100), filter: p.get("filter") === "blocked" ? "blocked" : "all", limit: USERS_PAGE + 1, offset });
+    const users = await ctx.db.listUsers({ q: (p.get("q") ?? "").slice(0, 100), filter: isUserFilter(p.get("filter")) ? p.get("filter") as "all" : "all",
+      sort: p.get("sort") === "songs" ? "songs" : "recent", limit: USERS_PAGE + 1, offset });
     return { users: users.slice(0, USERS_PAGE), next: users.length > USERS_PAGE ? offset + USERS_PAGE : null };
   }],
   ["GET", /^\/api\/admin\/users\/(\d+)$/, async ({ ctx, id }) => {
     const user = await ctx.db.getUser(id);
     if (!user) throw new HttpError(404, ctx.t("adm_user_gone"));
-    return { ...user, is_admin: isAdmin(ctx.cfg, id) };
+    const [activity, donations] = await Promise.all([ctx.db.userActivity(id, 15), ctx.db.userDonations(id, 20)]);
+    return { ...user, is_admin: isAdmin(ctx.cfg, id), activity,
+      stars: donations.reduce((n, d) => n + (d.refunded_at ? 0 : d.amount), 0) };
   }],
   ["PUT", /^\/api\/admin\/users\/(\d+)\/blocked$/, async ({ ctx, id, request }) => {
     const { blocked } = await readJson(request);
@@ -261,9 +294,13 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/admin\/broadcast\/status$/, ({ ctx }) => broadcaster(ctx.env).status()],
   // The message goes to the admin's own chat first. Users then get copies of exactly that message.
   ["POST", /^\/api\/admin\/broadcast\/preview$/, async ({ ctx, user, request }) => {
-    const text = messageText((await readJson(request)).text);
+    const { fields, photo } = await readForm(request);
+    const text = photo ? fields.text ?? "" : messageText(fields.text);
+    if (text.length > MAX_TEXT) throw new HttpError(400, `The message is too long (max ${MAX_TEXT} characters)`);
+    const markup = await albumButton(ctx, fields.album_id);
     try {
-      return { message_id: (await ctx.tg.message(user.id, text)).message_id };
+      const sent = photo ? await ctx.tg.photo(user.id, photo, text, markup) : await ctx.tg.message(user.id, text, markup);
+      return { message_id: sent.message_id };
     } catch (e) {
       if (e instanceof TelegramError && e.code === 400) throw new HttpError(400, ctx.t("adm_bad_html", { error: e.message }));
       throw e;
@@ -275,8 +312,8 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     if (!isAudience(body.audience)) throw new HttpError(400, "audience must be all, ar or en");
     const total = (await ctx.db.audienceCounts(user.id))[body.audience];
     if (!total) throw new HttpError(400, ctx.t("adm_bc_nobody"));
-    await broadcaster(ctx.env).start({ fromChat: user.id, messageId, protect: false },
-      { adminId: user.id, chatId: user.id, lang: ctx.lang, audience: body.audience, total });
+    await broadcaster(ctx.env).start({ fromChat: user.id, messageId, protect: false, markup: await albumButton(ctx, body.album_id) },
+      { adminId: user.id, chatId: user.id, lang: ctx.lang, audience: body.audience, total, excerpt: String(body.excerpt ?? "").slice(0, 160) });
     return { ok: true };
   }],
   ["POST", /^\/api\/admin\/broadcast\/stop$/, async ({ ctx, request }) => (
@@ -310,11 +347,36 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     const changes: Record<string, unknown> = {};
     if ("title" in fields) changes.title = required(fields.title, "A title is required");
     if ("year" in fields) changes.year = int(fields.year, "year", true);
+    if ("artist_id" in fields) {
+      changes.artist_id = int(fields.artist_id, "artist_id");
+      if (!(await r.ctx.db.getArtist(changes.artist_id as number))) throw new HttpError(400, "Artist not found");
+    }
     if (photo) changes.cover_file_id = await uploadPhoto(r, photo, `💿 ${fields.title ?? ""}`);
     await r.ctx.db.update("albums", r.id, changes);
     return { ok: true };
   }],
   ["DELETE", /^\/api\/admin\/albums\/(\d+)$/, async ({ ctx, id }) => { await ctx.db.remove("albums", id); return { ok: true }; }],
+  ["GET", /^\/api\/admin\/albums\/(\d+)$/, async ({ ctx, user, id }) => {
+    const album = await ctx.db.getAlbum(id);
+    if (!album) throw new HttpError(404, "Album not found");
+    const songs = (await ctx.db.albumSongs(id)).map((s) => pick(s, ["id", "title", "track_no", "duration", "downloads"]));
+    return { ...(await publicRow(ctx, album, "album")), songs: await withPlayUrls(ctx, user.id, songs) };
+  }],
+  ["PUT", /^\/api\/admin\/albums\/(\d+)\/order$/, async ({ ctx, id, request }) => {
+    const ids = idList((await readJson(request)).song_ids, "song_ids", MAX_EDIT);
+    if (!(await ctx.db.orderSongs(id, ids))) throw new HttpError(409, ctx.t("adm_album_changed"), "changed");
+    return { ok: true };
+  }],
+  ["POST", /^\/api\/admin\/songs\/move$/, async ({ ctx, request }) => {
+    const body = await readJson(request);
+    const albumId = int(body.album_id, "album_id");
+    if (!(await ctx.db.getAlbum(albumId))) throw new HttpError(404, "Album not found");
+    return { moved: await ctx.db.moveSongs(idList(body.song_ids, "song_ids", MAX_EDIT), albumId) };
+  }],
+  ["POST", /^\/api\/admin\/songs\/delete$/, async ({ ctx, request }) => {
+    await ctx.db.removeSongs(idList((await readJson(request)).song_ids, "song_ids", MAX_EDIT));
+    return { ok: true };
+  }],
   ["POST", /^\/api\/admin\/songs$/, addSong],
   ["GET", /^\/api\/admin\/large-songs$/, ({ ctx, url }) => largeSongs(ctx, int(url.searchParams.get("after") ?? 0, "after"))],
   ["POST", /^\/api\/admin\/pieces$/, (r) => addPiece(r.ctx, r.request, storageChat(r))],

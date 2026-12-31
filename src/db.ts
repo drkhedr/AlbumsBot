@@ -10,7 +10,18 @@ export interface UserRow {
   id: number; username: string | null; first_name: string | null; last_name: string | null; language_code: string | null; lang: string | null;
   joined_at: string; last_seen: string; blocked: number; unreachable: number;
 }
-export type UserFilter = "all" | "blocked";
+/** The groups an admin can list; each is a condition on USERS. */
+const USER_FILTERS = {
+  all: "1",
+  new: "u.joined_at >= datetime('now', '-7 days')",
+  active: "u.last_seen >= datetime('now', '-7 days')",
+  donors: "u.id IN (SELECT user_id FROM donations WHERE refunded_at IS NULL)",
+  blocked: "st.blocked = 1",
+  unreachable: "st.unreachable = 1",
+};
+export type UserFilter = keyof typeof USER_FILTERS;
+export const isUserFilter = (v: unknown): v is UserFilter => typeof v === "string" && Object.hasOwn(USER_FILTERS, v);
+export type UserSort = "recent" | "songs";
 /** Who gets a broadcast: everyone, or the users who see the bot in one language. */
 export type Audience = "all" | Lang;
 export const isAudience = (v: unknown): v is Audience => v === "all" || isLang(v);
@@ -159,13 +170,22 @@ export class Db {
     await this.run("UPDATE users SET lang = ? WHERE id = ?", lang, userId);
   }
 
-  /** Users, latest visitors first. ``q`` finds part of a name or username, or an exact id. */
-  listUsers({ q = "", filter = "all", limit, offset = 0 }: { q?: string; filter?: UserFilter; limit: number; offset?: number }): Promise<UserRow[]> {
-    return this.all(`SELECT ${USER_COLUMNS} FROM ${USERS}
+  /** Users, latest visitors (or those who got the most songs) first. ``q`` finds part of a name or username, or an exact id. */
+  listUsers({ q = "", filter = "all", sort = "recent", limit, offset = 0 }: { q?: string; filter?: UserFilter; sort?: UserSort; limit: number; offset?: number }): Promise<(UserRow & { downloads?: number })[]> {
+    const bySongs = sort === "songs";
+    return this.all(`SELECT ${USER_COLUMNS}${bySongs ? ", COALESCE(d.n, 0) AS downloads" : ""} FROM ${USERS}
+      ${bySongs ? "LEFT JOIN (SELECT user_id, COUNT(*) AS n FROM downloads GROUP BY user_id) d ON d.user_id = u.id" : ""}
       WHERE (?1 = '' OR instr(lower(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), lower(?1))
           OR instr(lower(COALESCE(u.username, '')), lower(?1)) OR CAST(u.id AS TEXT) = ?1)
-        AND (?2 = 'all' OR st.blocked = 1)
-      ORDER BY u.last_seen DESC, u.id LIMIT ?3 OFFSET ?4`, q.trim().replace(/^@/, ""), filter, limit, offset);
+        AND ${USER_FILTERS[filter]}
+      ORDER BY ${bySongs ? "downloads DESC, " : ""}u.last_seen DESC, u.id LIMIT ?2 OFFSET ?3`, q.trim().replace(/^@/, ""), limit, offset);
+  }
+  /** The last songs a user got. Whole albums count as one entry. */
+  userActivity(id: number, limit: number): Promise<{ kind: string; title: string | null; songs: number; at: string }[]> {
+    return this.all(`SELECT d.kind, CASE WHEN d.kind = 'album' THEN al.title ELSE s.title END AS title, COUNT(*) AS songs, d.created_at AS at
+      FROM (SELECT * FROM downloads WHERE user_id = ?1 ORDER BY id DESC LIMIT 400) d
+      LEFT JOIN songs s ON s.id = d.song_id LEFT JOIN albums al ON al.id = d.album_id
+      GROUP BY d.created_at, d.kind, CASE WHEN d.kind = 'album' THEN d.album_id ELSE d.id END ORDER BY MAX(d.id) DESC LIMIT ?2`, id, limit);
   }
   getUser(id: number): Promise<(UserRow & { downloads: number }) | null> {
     return this.one(`SELECT ${USER_COLUMNS}, (SELECT COUNT(*) FROM downloads WHERE user_id = u.id) AS downloads FROM ${USERS} WHERE u.id = ?`, id);
@@ -243,6 +263,32 @@ export class Db {
       albumId, title.trim(), trackNo, file.file_id, file.file_unique_id ?? null, file.duration ?? null) as Promise<{ id: number; track_no: number }>;
   }
 
+  /** An album's songs with how often each was delivered. */
+  albumSongs(albumId: number): Promise<(Song & { downloads: number })[]> {
+    return this.all(`SELECT s.*, (SELECT COUNT(*) FROM downloads WHERE song_id = s.id) AS downloads
+      FROM songs s WHERE s.album_id = ? ORDER BY s.track_no, s.id`, albumId);
+  }
+  /** Number the album's songs 1, 2, 3… in the given order. Returns false when ``ids`` isn't exactly the album's songs. */
+  async orderSongs(albumId: number, ids: number[]): Promise<boolean> {
+    const list = JSON.stringify(ids);
+    const now = await this.one<{ n: number; known: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(id IN (SELECT value FROM json_each(?2))), 0) AS known
+      FROM songs WHERE album_id = ?1`, albumId, list);
+    if (new Set(ids).size !== ids.length || now!.n !== ids.length || now!.known !== ids.length) return false;
+    // Rows that keep their number aren't written: the free plan counts row writes.
+    await this.run(`UPDATE songs SET track_no = j.key + 1 FROM json_each(?2) j
+      WHERE songs.id = j.value AND songs.album_id = ?1 AND songs.track_no <> j.key + 1`, albumId, list);
+    return true;
+  }
+  /** Move songs to the end of another album, in the given order. Returns how many moved. */
+  async moveSongs(ids: number[], albumId: number): Promise<number> {
+    const last = (await this.one<{ n: number }>("SELECT COALESCE(MAX(track_no), 0) AS n FROM songs WHERE album_id = ?", albumId))!.n;
+    return (await this.run(`UPDATE songs SET album_id = ?1, track_no = ?2 + j.key + 1 FROM json_each(?3) j
+      WHERE songs.id = j.value AND songs.album_id <> ?1`, albumId, last, JSON.stringify(ids))).meta.changes;
+  }
+  async removeSongs(ids: number[]): Promise<void> {
+    await this.run("DELETE FROM songs WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
+  }
+
   /** Songs without stored pieces, a page at a time. */
   songsWithoutParts(afterId: number, limit: number): Promise<Song[]> {
     return this.all("SELECT * FROM songs s WHERE id > ? AND NOT EXISTS (SELECT 1 FROM song_parts WHERE song_id = s.id) ORDER BY id LIMIT ?", afterId, limit);
@@ -303,6 +349,44 @@ export class Db {
   }
 
   // ---- stats -------------------------------------------------------------------------
+  /**
+   * The Mini App's overview of the last ``days`` days, the current one included, next to the same stretch of
+   * time before it. ``tz`` is the admin's offset from UTC in minutes, so a day starts at their midnight.
+   */
+  async overview(days: number, tz: number) {
+    const at = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+    const [now, day, shift] = [Date.now(), 864e5, tz * 60_000];
+    const start = Math.floor((now + shift) / day) * day - shift - (days - 1) * day;
+    // Compared up to the same time of day: a day that has just begun shouldn't look like a drop.
+    const [since, before, until] = [at(start), at(start - days * day), at(now - days * day)];
+    const p = (sql: string, ...params: unknown[]) => this.d1.prepare(sql).bind(...params);
+    const [catalog, downloads, users, stars, daily, songs, albums, noCover, empty] = (await this.d1.batch<any>([
+      p("SELECT (SELECT COUNT(*) FROM artists) AS artists, (SELECT COUNT(*) FROM albums) AS albums, (SELECT COUNT(*) FROM songs) AS songs"),
+      p(`SELECT COALESCE(SUM(created_at >= ?1), 0) AS now, COALESCE(SUM(created_at < ?2), 0) AS before,
+          COUNT(DISTINCT CASE WHEN created_at >= ?1 THEN user_id END) AS people, COUNT(DISTINCT CASE WHEN created_at < ?2 THEN user_id END) AS people_before
+          FROM downloads WHERE created_at >= ?3`, since, until, before),
+      p(`SELECT COUNT(*) AS total, COALESCE(SUM(joined_at >= ?1), 0) AS now, COALESCE(SUM(joined_at >= ?3 AND joined_at < ?2), 0) AS before FROM users`, since, until, before),
+      p(`SELECT COALESCE(SUM(CASE WHEN created_at >= ?1 THEN amount END), 0) AS now, COALESCE(SUM(CASE WHEN created_at < ?2 THEN amount END), 0) AS before
+          FROM donations WHERE refunded_at IS NULL AND created_at >= ?3`, since, until, before),
+      p(`SELECT date(created_at, ?2) AS day, COUNT(*) AS downloads, COUNT(DISTINCT user_id) AS people
+          FROM downloads WHERE created_at >= ?1 GROUP BY day ORDER BY day`, since, `${tz} minutes`),
+      p(`SELECT s.id, s.title, s.album_id, al.title AS album_title, d.n AS downloads
+          FROM (SELECT song_id, COUNT(*) AS n FROM downloads WHERE song_id IS NOT NULL AND created_at >= ? GROUP BY song_id ORDER BY n DESC LIMIT 10) d
+          JOIN songs s ON s.id = d.song_id JOIN albums al ON al.id = s.album_id ORDER BY d.n DESC, s.id`, since),
+      p(`SELECT al.id, al.title, ar.name AS artist_name, d.n AS downloads
+          FROM (SELECT album_id, COUNT(*) AS n FROM downloads WHERE album_id IS NOT NULL AND created_at >= ? GROUP BY album_id ORDER BY n DESC LIMIT 10) d
+          JOIN albums al ON al.id = d.album_id JOIN artists ar ON ar.id = al.artist_id ORDER BY d.n DESC, al.id`, since),
+      p(`SELECT al.id, al.title, ar.name AS artist_name FROM albums al JOIN artists ar ON ar.id = al.artist_id
+          WHERE al.cover_file_id IS NULL ORDER BY al.id DESC LIMIT 100`),
+      p(`SELECT al.id, al.title, ar.name AS artist_name FROM albums al JOIN artists ar ON ar.id = al.artist_id
+          WHERE NOT EXISTS (SELECT 1 FROM songs WHERE album_id = al.id) ORDER BY al.id DESC LIMIT 100`),
+    ])).map((r) => r.results);
+    return {
+      days, catalog: catalog[0], downloads: downloads[0], users: users[0], stars: stars[0], daily,
+      top_songs: songs, top_albums: albums, attention: { no_cover: noCover, empty },
+    };
+  }
+
   /** Log delivered songs in one statement, so songs of one request share the same timestamp. */
   async logDownloads(userId: number, songs: { id: number; album_id: number }[], source: string, kind: string): Promise<void> {
     if (!songs.length) return;
