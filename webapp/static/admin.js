@@ -244,6 +244,7 @@
         ${fact("donations", num(s.stars.now), T("a_stars"), step(s.stars))}` : fact("", num(s.users.total), T("total_users"))}</section>
       ${issues.length ? `<h2>${T("a_attention")}</h2><div class="rows">${issues.map(([k, text]) =>
         `<button class="line" data-a="issue" data-k="${k}"><span class="warn">${ICON.alert}</span><span class="grow">${text}</span><span class="go">${ICON.chevron}</span></button>`).join("")}</div>` : ""}
+      ${manage ? `<div class="after-facts">${growthLine(s.origins)}</div>` : ""}
       <div class="with-seg"><h2>${T("a_popular")}</h2>${segment("top", [["songs", T("songs")], ["albums", T("albums")]], topKind)}</div>
       <div id="top"></div>
       <h2>${T("library")}</h2><button class="line solo" data-a="music"><span class="grow">${[["artist", "artists"], ["album", "albums"], ["song", "songs"]].map(([w, k]) => app.plural(s.catalog[k], w)).join(T("a_comma"))}</span><span class="go">${ICON.chevron}</span></button>
@@ -267,6 +268,7 @@
       ranked: (b) => b.dataset.id && openAlbum(+b.dataset.id),
       newcomers: () => people("new"), everyone: () => people("all"),
       donations: () => go("donations"),
+      growth: () => go("growth"),
       music: () => openSection("music"),
       issue: (b) => {
         if (b.dataset.k === "backup") return openSection("settings");
@@ -313,6 +315,69 @@
       if (e.key === "Escape") pick(-1);
     };
     on(el, { whole: () => pick(-1) });
+  }
+
+  // ---- campaigns and invites -----------------------------------------------------------
+  const growthLine = (o) => `<button class="line solo" data-a="growth"><span class="grow"><span class="name">${T("a_growth")}</span>
+    <span class="hint">${o && (o.campaigns || o.invites) ? T("a_growth_recent", { campaigns: num(o.campaigns), invites: num(o.invites) }) : T("a_growth_sub")}</span></span><span class="go">${ICON.chevron}</span></button>`;
+
+  async function growth(el) {
+    const { campaigns, inviters } = await get("/api/admin/campaigns");
+    el.innerHTML = `${header(T("a_growth"))}
+      <h2>${T("a_campaigns")}</h2><p class="hint">${T("a_campaign_help")}</p>
+      ${campaigns.length ? `<div class="rows">${campaigns.map((c) => `<button class="line" data-a="campaign" data-id="${c.id}"><span class="grow"><span class="name" dir="auto">${esc(c.name)}</span>
+        <span class="hint">${T("a_opened_n", { n: c.opens })}</span></span><b>${T("a_new_n", { n: num(c.joined) })}</b><span class="go">${ICON.chevron}</span></button>`).join("")}</div>` : ""}
+      <button class="btn block" data-a="add">${ICON.plus}${T("a_new_campaign")}</button>
+      <h2>${T("a_inviters")}</h2>
+      ${inviters.length ? `<div class="rows ranked">${inviters.map((u, i) => `<button class="line" data-a="person" data-id="${u.id}" style="--w:${u.invited / inviters[0].invited}">
+        <span class="rank">${num(i + 1)}</span><span class="grow"><span class="name" dir="auto">${esc(personName(u))}</span></span><b>${T("a_invited_n", { n: u.invited })}</b></button>`).join("")}</div>`
+        : `<p class="hint">${T("a_no_inviters")}</p>`}`;
+    on(el, { back, campaign: (b) => go("campaign", { id: +b.dataset.id }), person: (b) => go("person", { id: +b.dataset.id }), add: () => campaignSheet() });
+  }
+
+  async function campaign(el, { id }) {
+    const c = (await get("/api/admin/campaigns")).campaigns.find((x) => x.id === id);
+    if (!c) throw new Error(T("a_campaign_gone"));
+    const link = app.startLink("c", c.code);
+    const fact = (n, label) => `<div class="fact"><strong>${num(n)}</strong><span>${label}</span></div>`;
+    el.innerHTML = `${header(esc(c.name), { actions: round("menu", "more", T("a_options")) })}
+      <div class="panel"><p class="link-text" dir="ltr">${esc(link)}</p><div class="pair"><button class="btn" data-a="copy">${T("a_copy")}</button><button class="btn ghost" data-a="share">${T("a_share")}</button></div></div>
+      <section class="facts">${fact(c.opens, T("a_opened"))}${fact(c.joined, T("a_new_people_c"))}${fact(c.listeners, T("a_got_song"))}</section>
+      <p class="hint after-facts">${T("a_campaign_note")}</p>
+      <dl class="rows"><div class="line"><dt class="grow">${T("a_opens")}</dt><dd dir="auto">${c.album_title ? esc(c.album_title) : T("a_opens_home")}</dd></div>
+        <div class="line"><dt class="grow">${T("a_created")}</dt><dd>${date(utc(c.created_at))}</dd></div></dl>`;
+    on(el, {
+      back, copy: () => app.copyLink(link), share: () => app.shareLink(link, ""),
+      menu: () => sheet({ title: c.name, html: `<div class="menu">${menuItem("edit", T("a_edit_details"))}${menuItem("remove", T("a_delete_campaign"), "danger")}</div>`,
+        acts: {
+          edit: (x, d) => { d.close(); campaignSheet(c); },
+          remove: async (x, d) => {
+            if (!(await confirmBox(T("a_confirm_delete_campaign", { name: c.name })))) return;
+            await change(`/api/admin/campaigns/${id}`, "DELETE");
+            d.close(); toast(T("deleted")); back();
+          },
+        } }),
+    });
+  }
+
+  async function campaignSheet(c) {
+    let album = c?.album_id && c.album_title ? { id: c.album_id, title: c.album_title } : null;
+    let draw;
+    const r = await sheet({ title: T(c ? "a_edit_details" : "a_new_campaign"), ok: T(c ? "save" : "a_new_campaign"),
+      html: `${field(T("a_campaign_name"), `<input name="name" required maxlength="100" dir="auto" value="${esc(c?.name ?? "")}">`)}
+        ${c ? "" : `${field(T("a_link_ending"), '<input name="code" maxlength="40" dir="ltr" pattern="[A-Za-z0-9_\\-]+" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="instagram">')}<p class="hint">${T("a_link_ending_help")}</p>`}
+        <div class="field"><span>${T("a_opens")}</span><div class="attach" id="target"></div></div>`,
+      setup: (d) => {
+        draw = () => { d.querySelector("#target").innerHTML = album
+          ? `<span class="chip"><span dir="auto">${esc(album.title)}</span><button type="button" data-a="home" aria-label="${T("a_remove")}">${ICON.close}</button></span>`
+          : `<span class="chip">${T("a_opens_home")}</span><button type="button" class="chip" data-a="pick">${ICON.music}${T("a_choose_album")}</button>`; };
+        draw();
+      },
+      acts: { home: () => { album = null; draw(); }, pick: async () => { const al = await pickAlbum(T("a_choose_album")); if (al) { album = al; draw(); } } },
+      submit: (fd) => change(`/api/admin/campaigns${c ? `/${c.id}` : ""}`, c ? "PATCH" : "POST", { name: fd.get("name"), code: fd.get("code") ?? "", album_id: album?.id ?? null }) });
+    if (!r) return;
+    notify("success"); toast(T(c ? "saved" : "a_campaign_created"));
+    if (c) render(); else go("campaign", { id: r.id });
   }
 
   // ---- donations -----------------------------------------------------------------------
@@ -846,6 +911,7 @@
     el.innerHTML = `<div class="find"><input type="search" placeholder="${T("user_search")}" aria-label="${T("user_search")}" value="${esc(find.q)}" autocomplete="off">
         <select aria-label="${T("a_sort")}"><option value="recent">${T("a_sort_recent")}</option><option value="songs" ${find.sort === "songs" ? "selected" : ""}>${T("a_sort_songs")}</option></select></div>
       <div class="chips" role="group">${filters.map((f) => `<button data-a="filter" data-v="${f}" aria-pressed="${f === find.filter}">${T(`a_f_${f}`)}</button>`).join("")}</div><div id="list"></div>`;
+    if (app.state.canManage) el.insertAdjacentHTML("afterbegin", growthLine());
     const list = el.querySelector("#list");
     let latest = 0; // answers to older searches are ignored
     async function load(offset = 0) {
@@ -865,12 +931,17 @@
     el.querySelector("select").onchange = (e) => { find.sort = e.target.value; load().catch(failure); };
     on(el, {
       filter: (b) => { find.filter = b.dataset.v; press(b); haptic(); return load(); },
+      growth: () => go("growth"),
       person: (b) => go("person", { id: +b.dataset.id }),
       more: (b) => { b.disabled = true; return load(+b.dataset.at); },
     });
     el.querySelector('.chips [aria-pressed="true"]').scrollIntoView({ block: "nearest", inline: "center" });
     await load();
   }
+
+  const originLines = (o) => (!o ? "" : `${o.campaign ? `<button type="button" class="line" data-a="campaign" data-id="${o.campaign_id}"><dt class="grow">${T("a_came_from")}</dt><dd dir="auto">${esc(o.campaign)}</dd><span class="go">${ICON.chevron}</span></button>` : ""}
+    ${o.referrer_id ? `<button type="button" class="line" data-a="person" data-id="${o.referrer_id}"><dt class="grow">${T("a_invited_by")}</dt><dd dir="auto">${esc(personName({ ...o, id: o.referrer_id }))}</dd><span class="go">${ICON.chevron}</span></button>` : ""}
+    <div class="line"><dt class="grow">${T("a_invited_people")}</dt><dd>${num(o.invited)}</dd></div>`);
 
   async function person(el, { id }) {
     const u = await get(`/api/admin/users/${id}`);
@@ -885,7 +956,7 @@
         <button class="btn block">${T("send_message")}</button></form>
       ${u.activity?.length ? `<h2>${T("a_recent_songs")}</h2><div class="rows">${u.activity.map((a) => `<div class="line"><span class="grow"><span class="name" dir="auto">${esc(a.title ?? T("a_deleted_song"))}</span>
         <span class="hint">${a.kind === "album" ? `${app.plural(a.songs, "song")}${T("a_comma")}` : ""}${ago(utc(a.at))}</span></span></div>`).join("")}</div>` : ""}
-      <h2>${T("a_details")}</h2><dl class="rows"><div class="line"><dt class="grow">${T("user_id")}</dt><dd>${u.id}</dd></div><div class="line"><dt class="grow">${T("joined_on")}</dt><dd>${date(utc(u.joined_at))}</dd></div></dl>
+      <h2>${T("a_details")}</h2><dl class="rows"><div class="line"><dt class="grow">${T("user_id")}</dt><dd>${u.id}</dd></div><div class="line"><dt class="grow">${T("joined_on")}</dt><dd>${date(utc(u.joined_at))}</dd></div>${originLines(u.origin)}</dl>
       ${u.is_admin ? "" : `<button class="btn block ${u.blocked ? "ghost" : "danger"}" data-a="block">${T(u.blocked ? "unblock" : "a_block")}</button>`}`;
     const form = el.querySelector("form");
     form.onsubmit = async (e) => {
@@ -896,7 +967,7 @@
       button.disabled = false;
     };
     on(el, {
-      back,
+      back, campaign: (b) => go("campaign", { id: +b.dataset.id }), person: (b) => go("person", { id: +b.dataset.id }),
       profile: (a, e) => { if (tg?.openTelegramLink && tg.initData) { e.preventDefault(); tg.openTelegramLink(a.href); } },
       block: async (b) => {
         if (!u.blocked && !(await confirmBox(T("confirm_block", { name })))) return;
@@ -978,6 +1049,28 @@
     if (unknown.length) { const w = document.createElement("p"); w.className = "problem"; w.textContent = T("a_unknown_tags", { tags: unknown.map((t) => `<${t}>`).join(" ") }); box.append(w); }
   }
 
+  // ---- placeholders ----------------------------------------------------------------------
+  // The API sends the admin's own value for each placeholder. The server version has none.
+  const placeholderChips = (values) => (!values ? "" : `<p class="hint after-facts">${T("a_ph_insert")}</p><div class="attach placeholders">${Object.keys(values).map((k) =>
+    `<button type="button" class="chip" data-a="insert" data-k="${k}">${T(`a_ph_${k}`)}</button>`).join("")}</div>`);
+  /** The text with the admin's values in it, whether there were any, and what looks like a placeholder but isn't one. */
+  function fillIn(text, values) {
+    let used = false;
+    const unknown = new Set();
+    const filled = !values ? text : text.replace(/\{(\w+)\}/g, (all, k) => {
+      const key = k.toLowerCase();
+      if (!Object.hasOwn(values, key)) { unknown.add(all); return all; }
+      used = true;
+      return esc(values[key]);
+    });
+    return { filled, used, unknown: [...unknown] };
+  }
+  function insert(area, text) {
+    area.setRangeText(text, area.selectionStart, area.selectionEnd, "end");
+    area.focus();
+    area.dispatchEvent(new Event("input"));
+  }
+
   // ---- broadcast -----------------------------------------------------------------------
   const DRAFT_KEY = "albumsbot_broadcast_draft";
   const stored = () => { try { return localStorage.getItem(DRAFT_KEY) ?? ""; } catch (e) { return ""; } };
@@ -992,15 +1085,16 @@
     const extras = app.state.canManage;
     el.innerHTML = `<div id="status"></div>${header(T("a_new_broadcast"))}
       ${editorHtml(draft.text, 'maxlength="4000"', T("bc_message"))}
-      ${extras ? '<div class="attach"></div>' : ""}
+      ${placeholderChips(st.placeholders)}
+      ${extras ? '<div class="attach extras"></div>' : ""}
       <h2>${T("bc_audience")}</h2>${segment("audience", ["all", "ar", "en"].map((a) => [a, `${T(`a_to_${a}`)}<small>${num(n[a])}</small>`]), draft.audience)}
-      <h2>${T("a_preview")}</h2><div class="chat"></div>
+      <h2>${T("a_preview")}</h2><div class="chat"></div><p class="hint" id="filled"></p>
       <div class="send"></div>
       ${st.history?.length || st.last ? `<h2>${T("a_past")}</h2><div class="rows">${(st.history?.length ? st.history : [st.last]).map(pastLine).join("")}</div>` : ""}`;
     for (const b of el.querySelectorAll('[data-a="audience"]')) b.disabled = !n[b.dataset.v];
     const area = editor(el);
     const drawAttach = () => {
-      const box = el.querySelector(".attach");
+      const box = el.querySelector(".extras");
       if (!box) return;
       const chip = (a, icon, label, set) => (set ? `<span class="chip"><span dir="auto">${esc(label)}</span><button type="button" data-a="no-${a}" aria-label="${T("a_remove")}">${ICON.close}</button></span>`
         : a === "photo" ? `<label class="chip">${ICON[icon]}${label}<input type="file" accept="image/*"></label>` : `<button type="button" class="chip" data-a="${a}">${ICON[icon]}${label}</button>`);
@@ -1017,12 +1111,18 @@
     };
     /** Users get a copy of the test message, so any change needs a new test. */
     const changed = () => { draft.messageId = null; drawAttach(); redraw(); };
-    const redraw = () => { drawBubble(el.querySelector(".chat"), area.value, { photo: draft.photoUrl, button: draft.album && `💿 ${draft.album.title}` }); drawSend(); };
+    const redraw = () => {
+      const { filled, used, unknown } = fillIn(area.value, st.placeholders);
+      el.querySelector("#filled").textContent = [used ? T("a_ph_yours") : "", unknown.length ? T("a_ph_unknown", { tags: unknown.join(" ") }) : ""].filter(Boolean).join(" ");
+      drawBubble(el.querySelector(".chat"), filled, { photo: draft.photoUrl, button: draft.album && `💿 ${draft.album.title}` });
+      drawSend();
+    };
     area.oninput = () => { draft.text = area.value; store(draft.text); draft.messageId = null; redraw(); };
     drawAttach(); redraw();
     showStatus(el, st);
 
     on(el, {
+      insert: (b) => insert(area, `{${b.dataset.k}}`),
       "no-photo": () => { URL.revokeObjectURL(draft.photoUrl); draft.photo = draft.photoUrl = null; changed(); },
       "no-album": () => { draft.album = null; changed(); },
       album: async () => { const al = await pickAlbum(T("a_add_album")); if (al) { draft.album = al; changed(); } },
@@ -1123,14 +1223,14 @@
     };
     on(el, {
       lang: (b) => { startLang = b.dataset.v; top().y = window.scrollY; render(); },
-      name: () => { area.setRangeText("{name}", area.selectionStart, area.selectionEnd, "end"); area.focus(); area.dispatchEvent(new Event("input")); },
+      name: () => insert(area, "{name}"),
       save: () => save(area.value),
       reset: async () => { if (await confirmBox(T("a_confirm_reset"))) await save(""); },
       backup: async (b) => { b.disabled = true; try { await change("/api/admin/backup", "POST"); toast(T("backup_sent")); render(); } catch (e) { b.disabled = false; throw e; } },
     });
   }
 
-  const SCREENS = { overview, donations, music, artist, album, people, person, broadcast, settings };
+  const SCREENS = { overview, growth, campaign, donations, music, artist, album, people, person, broadcast, settings };
 
   window.Admin = {
     init(shared) { app = shared; ({ api, esc, toast, haptic, notify, confirmBox } = shared); },

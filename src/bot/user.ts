@@ -4,6 +4,7 @@ import { type Ctx, withLang } from "../context.ts";
 import type { Db } from "../db.ts";
 import { sendSongs, sendVideo } from "../delivery.ts";
 import { detect, esc, isLang, type Lang, translator } from "../i18n.ts";
+import { invite } from "./growth.ts";
 import { donate, paySupport, sendInvoice, supportMessage, parseStars } from "./donate.ts";
 import { albumsKb, artistsKb, btn, getSong, kb, nav, parsePayload, songsKb, webappButton } from "../keyboards.ts";
 import { type CallbackQuery, type Markup, type Message, TelegramError } from "../telegram.ts";
@@ -89,6 +90,17 @@ async function openLink(ctx: Ctx, m: Message, kind: string, id: number): Promise
   await ctx.tg.message(m.chat.id, ...view);
 }
 
+/** Someone's invite link (ref_…) or a campaign's (c_…). Only counted in the private chat, where links lead. */
+async function arrive(ctx: Ctx, m: Message, kind: string, code: string): Promise<void> {
+  if (m.chat.type !== "private") return start(ctx, m);
+  if (kind === "ref") await ctx.db.addReferral(m.from!.id, code);
+  else {
+    const c = await ctx.db.visitCampaign(m.from!.id, code);
+    if (c?.album_id && (await ctx.db.getAlbum(c.album_id))) return openLink(ctx, m, "album", c.album_id);
+  }
+  return start(ctx, m);
+}
+
 async function search(ctx: Ctx, m: Message, query: string): Promise<void> {
   const q = query.trim().slice(0, 100);
   if (q.length < 2) return void (await ctx.tg.message(m.chat.id, ctx.t("search_short")));
@@ -109,6 +121,8 @@ export async function userMessage(ctx: Ctx, m: Message, command: string | null, 
   switch (command) {
     case "start": {
       if (args.trim() === "donate") return donate(ctx, m.chat.id);
+      const [, kind, code] = /^(ref|c)_([\w-]{1,60})$/.exec(args.trim()) ?? [];
+      if (kind) return arrive(ctx, m, kind, code);
       const link = parsePayload(args);
       return link ? openLink(ctx, m, ...link) : start(ctx, m);
     }
@@ -121,6 +135,8 @@ export async function userMessage(ctx: Ctx, m: Message, command: string | null, 
         [btn(`${mark("en")}🇬🇧 English`, "lang:en"), btn(`${mark("ar")}🇪🇬 العربية`, "lang:ar")],
         [btn(ctx.t("lang_auto"), "lang:auto")])));
     }
+    case "invite":
+      return invite(ctx, m.from!.id, m.from!.id); // their own link, so not in a group
     case "donate":
       return donate(ctx, m.chat.id, args);
     case "support":
@@ -190,6 +206,9 @@ export async function userCallback(ctx: Ctx, cb: CallbackQuery, parts: string[])
       await answer(ctx, cb, ctx.t("sending_songs", { n: songs.length }));
       return void (await sendSongs(ctx, uid, songs, "bot", "album"));
     }
+    case "invite":
+      await invite(ctx, uid, uid);
+      return void (await answer(ctx, cb));
     case "donate": {
       const stars = parseStars(a);
       if (stars) await sendInvoice(ctx, cb.message?.chat.id ?? uid, stars);

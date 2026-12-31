@@ -14,6 +14,12 @@ export interface UserRow {
   id: number; username: string | null; first_name: string | null; last_name: string | null; language_code: string | null; lang: string | null;
   joined_at: string; last_seen: string; blocked: number; unreachable: number;
 }
+export interface Campaign { id: number; name: string; code: string; album_id: number | null; album_title: string | null; created_at: string;
+  /** Times its link was opened, new people it brought, and how many of those got a song. */
+  opens: number; joined: number; listeners: number }
+/** What a broadcast can fill in for one person. */
+export interface Recipient { id: number; username: string | null; first_name: string | null; last_name: string | null; language_code: string | null; lang: string | null;
+  joined_at: string; code: string | null; invited: number }
 /** The groups an admin can list; each is a condition on USERS. */
 const USER_FILTERS = {
   all: "1",
@@ -69,12 +75,23 @@ export const TABLES: Record<string, string> = {
   donations: `CREATE TABLE IF NOT EXISTS donations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, amount INTEGER NOT NULL, charge_id TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL DEFAULT (datetime('now')), refunded_at TEXT)`,
+  // Everyone's own invite code, made when it's first needed. Like the next two, only used on Cloudflare, but part of backups.
+  referral_codes: "CREATE TABLE IF NOT EXISTS referral_codes (user_id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE)",
+  // Links that admins make to see where people come from. album_id: the album the link opens.
+  campaigns: `CREATE TABLE IF NOT EXISTS campaigns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, code TEXT NOT NULL COLLATE NOCASE UNIQUE, album_id INTEGER,
+    opens INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  // How a new person found the bot: somebody's invite link or a campaign. No row when they came by themselves.
+  referrals: `CREATE TABLE IF NOT EXISTS referrals (
+    user_id INTEGER PRIMARY KEY, referrer_id INTEGER, campaign_id INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
   // Admin-editable settings (e.g. the /start message) and the last backup time.
   settings: "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 };
 export const INDEXES = [
   "CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(artist_id)",
   "CREATE INDEX IF NOT EXISTS idx_songs_album ON songs(album_id)",
+  "CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_id)",
+  "CREATE INDEX IF NOT EXISTS idx_referrals_campaign ON referrals(campaign_id)",
 ];
 export const DOWNLOAD_INDEXES = [
   "CREATE INDEX IF NOT EXISTS idx_downloads_created ON downloads(created_at)",
@@ -94,6 +111,12 @@ const USER_COLUMNS = `u.id, u.username, u.first_name, u.last_name, u.language_co
 const USERS = "users u LEFT JOIN user_status st ON st.user_id = u.id";
 /** The same choice as detect() in i18n.ts. */
 const USER_LANG = "CASE WHEN u.lang IN ('en', 'ar') THEN u.lang WHEN lower(u.language_code) LIKE 'ar%' THEN 'ar' ELSE 'en' END";
+/** People count as new for a few minutes, because some open the app before they press Start. */
+const IS_NEW = "u.joined_at >= datetime('now', '-10 minutes')";
+const CAMPAIGNS = `SELECT c.*, al.title AS album_title, COALESCE(r.joined, 0) AS joined, COALESCE(r.listeners, 0) AS listeners
+  FROM campaigns c LEFT JOIN albums al ON al.id = c.album_id
+  LEFT JOIN (SELECT campaign_id, COUNT(*) AS joined, SUM(user_id IN (SELECT user_id FROM downloads)) AS listeners
+    FROM referrals WHERE campaign_id IS NOT NULL GROUP BY campaign_id) r ON r.campaign_id = c.id`;
 const CAN_GET_BROADCASTS = "COALESCE(st.blocked, 0) = 0 AND COALESCE(st.unreachable, 0) = 0";
 
 let schemaReady: Promise<unknown> | null = null; // once per isolate
@@ -224,6 +247,68 @@ export class Db {
       AND ${CAN_GET_BROADCASTS} AND (?4 = 'all' OR ${USER_LANG} = ?4) ORDER BY u.id LIMIT ?5`, afterId, adminId, startedAt, audience, limit)).map((r) => r.id);
   }
 
+  /** The details that placeholders need. ``codes``: also give those people an invite code who have none yet. */
+  async recipients(ids: number[], codes: boolean): Promise<Recipient[]> {
+    const list = JSON.stringify(ids);
+    if (codes) await this.makeCodes(list);
+    return this.all(`SELECT u.id, u.username, u.first_name, u.last_name, u.language_code, u.lang, u.joined_at, c.code,
+      (SELECT COUNT(*) FROM referrals WHERE referrer_id = u.id) AS invited
+      FROM users u LEFT JOIN referral_codes c ON c.user_id = u.id WHERE u.id IN (SELECT value FROM json_each(?))`, list);
+  }
+  /** How many songs each person got (or only one person). Reads all of downloads, so not something to do per message. */
+  async songCounts(userId: number | null = null): Promise<Record<number, number>> {
+    const rows = await this.all<{ id: number; n: number }>("SELECT user_id AS id, COUNT(*) AS n FROM downloads WHERE ?1 IS NULL OR user_id = ?1 GROUP BY user_id", userId);
+    return Object.fromEntries(rows.map((r) => [r.id, r.n]));
+  }
+
+  // ---- invites and campaigns -------------------------------------------------------
+  private async makeCodes(ids: string): Promise<void> {
+    await this.run(`INSERT INTO referral_codes (user_id, code) SELECT value, lower(hex(randomblob(5))) FROM json_each(?1)
+      WHERE value NOT IN (SELECT user_id FROM referral_codes) ON CONFLICT DO NOTHING`, ids);
+  }
+  /** A user's invite code, and how many people joined with it. */
+  async inviteOf(userId: number): Promise<{ code: string | null; invited: number }> {
+    const [me] = await this.recipients([userId], true);
+    return { code: me?.code ?? null, invited: me?.invited ?? 0 };
+  }
+  /** Remember who invited a new person. People who already know the bot don't count, and two people can't invite each other. */
+  async addReferral(userId: number, code: string): Promise<void> {
+    await this.run(`INSERT INTO referrals (user_id, referrer_id) SELECT u.id, r.id FROM users u
+      JOIN referral_codes c ON c.code = ?2 JOIN users r ON r.id = c.user_id LEFT JOIN user_status st ON st.user_id = r.id
+      WHERE u.id = ?1 AND ${IS_NEW} AND r.id <> u.id AND r.joined_at <= u.joined_at AND COALESCE(st.blocked, 0) = 0
+        AND NOT EXISTS (SELECT 1 FROM referrals WHERE user_id = r.id AND referrer_id = u.id)
+      ON CONFLICT(user_id) DO NOTHING`, userId, code.toLowerCase());
+  }
+  /** Count a visit through a campaign's link. Returns the campaign, or null when it doesn't exist (any more). */
+  async visitCampaign(userId: number, code: string): Promise<{ id: number; album_id: number | null } | null> {
+    const c = await this.one<{ id: number; album_id: number | null }>("UPDATE campaigns SET opens = opens + 1 WHERE code = ? RETURNING id, album_id", code);
+    if (c) {
+      await this.run(`INSERT INTO referrals (user_id, campaign_id) SELECT u.id, ?2 FROM users u WHERE u.id = ?1 AND ${IS_NEW}
+        ON CONFLICT(user_id) DO NOTHING`, userId, c.id);
+    }
+    return c;
+  }
+  listCampaigns(): Promise<Campaign[]> { return this.all(`${CAMPAIGNS} ORDER BY c.id DESC`); }
+  getCampaign(id: number): Promise<Campaign | null> { return this.one(`${CAMPAIGNS} WHERE c.id = ?`, id); }
+  /** Returns null when the code is taken. */
+  async addCampaign(name: string, code: string, albumId: number | null): Promise<number | null> {
+    return (await this.one<{ id: number }>("INSERT INTO campaigns (name, code, album_id) VALUES (?, ?, ?) ON CONFLICT(code) DO NOTHING RETURNING id",
+      name, code, albumId))?.id ?? null;
+  }
+  async removeCampaign(id: number): Promise<void> {
+    await this.d1.batch(["DELETE FROM referrals WHERE campaign_id = ?", "DELETE FROM campaigns WHERE id = ?"].map((sql) => this.d1.prepare(sql).bind(id)));
+  }
+  topInviters(limit: number): Promise<{ id: number; first_name: string | null; last_name: string | null; username: string | null; invited: number }[]> {
+    return this.all(`SELECT r.referrer_id AS id, u.first_name, u.last_name, u.username, r.invited
+      FROM (SELECT referrer_id, COUNT(*) AS invited FROM referrals WHERE referrer_id IS NOT NULL GROUP BY referrer_id ORDER BY invited DESC, referrer_id LIMIT ?) r
+      LEFT JOIN users u ON u.id = r.referrer_id ORDER BY r.invited DESC, r.referrer_id`, limit);
+  }
+  /** How a user found the bot, and how many people they invited. */
+  async origin(userId: number): Promise<{ invited: number; campaign_id: number | null; campaign: string | null; referrer_id: number | null; first_name: string | null; last_name: string | null }> {
+    return (await this.one(`SELECT (SELECT COUNT(*) FROM referrals WHERE referrer_id = ?1) AS invited, r.campaign_id, c.name AS campaign, r.referrer_id, u.first_name, u.last_name
+      FROM (SELECT 1) LEFT JOIN referrals r ON r.user_id = ?1 LEFT JOIN campaigns c ON c.id = r.campaign_id LEFT JOIN users u ON u.id = r.referrer_id`, userId))!;
+  }
+
   // ---- artists -------------------------------------------------------------------
   listArtists(): Promise<Artist[]> {
     return this.all(`SELECT a.*, (SELECT COUNT(*) FROM albums al WHERE al.artist_id = a.id) AS album_count
@@ -327,7 +412,7 @@ export class Db {
   }
 
   /** ``fields`` keys must come from code, never from a request. */
-  async update(table: "artists" | "albums" | "songs", id: number, fields: Record<string, unknown>): Promise<void> {
+  async update(table: "artists" | "albums" | "songs" | "campaigns", id: number, fields: Record<string, unknown>): Promise<void> {
     const keys = Object.keys(fields);
     if (keys.length) await this.run(`UPDATE ${table} SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`, ...Object.values(fields), id);
   }
@@ -388,7 +473,7 @@ export class Db {
     // Compared up to the same time of day: a day that has just begun shouldn't look like a drop.
     const [since, before, until] = [at(start), at(start - days * day), at(now - days * day)];
     const p = (sql: string, ...params: unknown[]) => this.d1.prepare(sql).bind(...params);
-    const [catalog, downloads, users, stars, daily, songs, albums, noCover, empty] = (await this.d1.batch<any>([
+    const [catalog, downloads, users, stars, daily, songs, albums, noCover, empty, origins] = (await this.d1.batch<any>([
       p("SELECT (SELECT COUNT(*) FROM artists) AS artists, (SELECT COUNT(*) FROM albums) AS albums, (SELECT COUNT(*) FROM songs) AS songs"),
       p(`SELECT COALESCE(SUM(created_at >= ?1), 0) AS now, COALESCE(SUM(created_at < ?2), 0) AS before,
           COUNT(DISTINCT CASE WHEN created_at >= ?1 THEN user_id END) AS people, COUNT(DISTINCT CASE WHEN created_at < ?2 THEN user_id END) AS people_before
@@ -408,10 +493,11 @@ export class Db {
           WHERE al.cover_file_id IS NULL ORDER BY al.id DESC LIMIT 100`),
       p(`SELECT al.id, al.title, ar.name AS artist_name FROM albums al JOIN artists ar ON ar.id = al.artist_id
           WHERE NOT EXISTS (SELECT 1 FROM songs WHERE album_id = al.id) ORDER BY al.id DESC LIMIT 100`),
+      p("SELECT COUNT(campaign_id) AS campaigns, COUNT(referrer_id) AS invites FROM referrals WHERE created_at >= ?", since),
     ])).map((r) => r.results);
     return {
       days, catalog: catalog[0], downloads: downloads[0], users: users[0], stars: stars[0], daily,
-      top_songs: songs, top_albums: albums, attention: { no_cover: noCover, empty },
+      top_songs: songs, top_albums: albums, attention: { no_cover: noCover, empty }, origins: origins[0],
     };
   }
 

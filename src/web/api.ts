@@ -1,13 +1,16 @@
 /** The Mini App's JSON API (listener and admin endpoints). */
 import { invoiceLink, MAX_STARS, parseStars, refundDonation, starBalance } from "../bot/donate.ts";
 import { startKey, defaultStart, fillName, START_KEY, startTemplate } from "../bot/user.ts";
-import { broadcaster, isUnreachable } from "../broadcast.ts";
+import { CAMPAIGN_CODE, newCampaign } from "../bot/growth.ts";
+import { broadcaster, type Draft, isUnreachable, personalText } from "../broadcast.ts";
 import { isAdmin } from "../config.ts";
 import { type Ctx, withLang } from "../context.ts";
 import { type Album, type Artist, isAudience, isUserFilter, type Song } from "../db.ts";
 import { sendSongs, sendVideo } from "../delivery.ts";
 import { detect, esc, isLang, LANGS } from "../i18n.ts";
 import { LAST_BACKUP_KEY } from "../maintenance.ts";
+import { fill, mayBeTooLong, ownValues } from "../placeholders.ts";
+import { startLink } from "../keyboards.ts";
 import { type Markup, type Message, TelegramError } from "../telegram.ts";
 import { askVideo } from "../bot/videos.ts";
 import { parseLink, youtube } from "../video-link.ts";
@@ -108,7 +111,21 @@ async function albumButton(ctx: Ctx, raw: unknown): Promise<Markup | undefined> 
   if (id === null || !ctx.botName) return undefined;
   const album = await ctx.db.getAlbum(id);
   if (!album) throw new HttpError(404, "Album not found");
-  return { inline_keyboard: [[{ text: `💿 ${album.title}`, url: `https://t.me/${ctx.botName}?start=album_${id}` }]] };
+  return { inline_keyboard: [[{ text: `💿 ${album.title}`, url: startLink(ctx.botName, "album", id) }]] };
+}
+
+/** State key: the last message an admin tested, so that everyone gets exactly that text. */
+const testedKey = (uid: number) => `broadcast_test:${uid}`;
+
+const campaignName = (raw: unknown) => {
+  const name = String(raw ?? "").trim().slice(0, 100);
+  if (!name) throw new HttpError(400, "Name is required");
+  return name;
+};
+async function campaignAlbum(ctx: Ctx, raw: unknown): Promise<number | null> {
+  const id = int(raw, "album_id", true);
+  if (id !== null && !(await ctx.db.getAlbum(id))) throw new HttpError(404, "Album not found");
+  return id;
 }
 
 // ---- uploads to Telegram -------------------------------------------------------------------
@@ -153,7 +170,7 @@ async function addSong(r: Req): Promise<unknown> {
 
 const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/me$/, async ({ ctx, user, admin, savedLang }) => (
-    { user, is_admin: admin, can_manage: true, can_play: true, can_message: true, can_donate: true, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
+    { user, is_admin: admin, can_manage: true, can_play: true, can_message: true, can_donate: true, can_invite: !!ctx.botName, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
   )],
   // Shared with the bot's /language setting.
   ["PUT", /^\/api\/me\/lang$/, async ({ ctx, user, request }) => {
@@ -167,6 +184,11 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     const stars = parseStars((await readJson(request)).amount);
     if (!stars) throw new HttpError(400, ctx.t("donate_bad_amount", { max: MAX_STARS }));
     return { url: await invoiceLink(ctx, stars) };
+  }],
+  ["GET", /^\/api\/invite$/, async ({ ctx, user }) => {
+    const { code, invited } = await ctx.db.inviteOf(user.id);
+    if (!code || !ctx.botName) throw new HttpError(503, ctx.t("err_generic"));
+    return { link: startLink(ctx.botName, "ref", code), invited };
   }],
   ["GET", /^\/api\/songs\/(\d+)$/, async ({ ctx, id }) => {
     const song = await ctx.db.getSong(id);
@@ -283,8 +305,8 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["GET", /^\/api\/admin\/users\/(\d+)$/, async ({ ctx, id }) => {
     const user = await ctx.db.getUser(id);
     if (!user) throw new HttpError(404, ctx.t("adm_user_gone"));
-    const [activity, donations] = await Promise.all([ctx.db.userActivity(id, 15), ctx.db.userDonations(id, 20)]);
-    return { ...user, is_admin: isAdmin(ctx.cfg, id), activity,
+    const [activity, donations, origin] = await Promise.all([ctx.db.userActivity(id, 15), ctx.db.userDonations(id, 20), ctx.db.origin(id)]);
+    return { ...user, is_admin: isAdmin(ctx.cfg, id), activity, origin,
       stars: donations.reduce((n, d) => n + (d.refunded_at ? 0 : d.amount), 0) };
   }],
   ["PUT", /^\/api\/admin\/users\/(\d+)\/blocked$/, async ({ ctx, id, request }) => {
@@ -308,7 +330,7 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     return { ok: true };
   }],
   ["GET", /^\/api\/admin\/broadcast$/, async ({ ctx, user }) => (
-    { audience: await ctx.db.audienceCounts(user.id), ...(await broadcaster(ctx.env).status()) }
+    { audience: await ctx.db.audienceCounts(user.id), placeholders: await ownValues(ctx, user.id), ...(await broadcaster(ctx.env).status()) }
   )],
   ["GET", /^\/api\/admin\/broadcast\/status$/, ({ ctx }) => broadcaster(ctx.env).status()],
   // The message goes to the admin's own chat first. Users then get copies of exactly that message.
@@ -316,9 +338,13 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     const { fields, photo } = await readForm(request);
     const text = photo ? fields.text ?? "" : messageText(fields.text);
     if (text.length > MAX_TEXT) throw new HttpError(400, `The message is too long (max ${MAX_TEXT} characters)`);
+    const personal = personalText(text, !!photo);
+    if (personal && mayBeTooLong(text, photo ? 1024 : 4096)) throw new HttpError(400, ctx.t("adm_bc_too_long"));
     const markup = await albumButton(ctx, fields.album_id);
+    const shown = personal ? fill(text, await ownValues(ctx, user.id)) : text;
     try {
-      const sent = photo ? await ctx.tg.photo(user.id, photo, text, markup) : await ctx.tg.message(user.id, text, markup);
+      const sent = photo ? await ctx.tg.photo(user.id, photo, shown, markup) : await ctx.tg.message(user.id, shown, markup);
+      await ctx.db.setState(testedKey(user.id), JSON.stringify({ messageId: sent.message_id, personal }));
       return { message_id: sent.message_id };
     } catch (e) {
       if (e instanceof TelegramError && e.code === 400) throw new HttpError(400, ctx.t("adm_bad_html", { error: e.message }));
@@ -329,15 +355,42 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
     const body = await readJson(request);
     const messageId = int(body.message_id, "message_id");
     if (!isAudience(body.audience)) throw new HttpError(400, "audience must be all, ar or en");
+    const tested = JSON.parse((await ctx.db.getState(testedKey(user.id))) ?? "{}") as Partial<Draft>;
+    // Without the tested text, everyone would get a copy with the admin's own name in it.
+    if (tested.messageId !== messageId) throw new HttpError(409, ctx.t("adm_bc_test_again"));
     const total = (await ctx.db.audienceCounts(user.id))[body.audience];
     if (!total) throw new HttpError(400, ctx.t("adm_bc_nobody"));
-    await broadcaster(ctx.env).start({ fromChat: user.id, messageId, protect: false, markup: await albumButton(ctx, body.album_id) },
+    await broadcaster(ctx.env).start({ fromChat: user.id, messageId, protect: false, personal: tested.personal, markup: await albumButton(ctx, body.album_id) },
       { adminId: user.id, chatId: user.id, lang: ctx.lang, audience: body.audience, total, excerpt: String(body.excerpt ?? "").slice(0, 160) });
     return { ok: true };
   }],
   ["POST", /^\/api\/admin\/broadcast\/stop$/, async ({ ctx, request }) => (
     { ok: await broadcaster(ctx.env).stop(int((await readJson(request)).id, "id")) }
   )],
+  ["GET", /^\/api\/admin\/campaigns$/, async ({ ctx }) => {
+    const [campaigns, inviters] = await Promise.all([ctx.db.listCampaigns(), ctx.db.topInviters(20)]);
+    return { campaigns, inviters };
+  }],
+  ["POST", /^\/api\/admin\/campaigns$/, async ({ ctx, request }) => {
+    const body = await readJson(request);
+    const name = campaignName(body.name);
+    const code = String(body.code ?? "").trim();
+    if (code && !CAMPAIGN_CODE.test(code)) throw new HttpError(400, ctx.t("adm_campaign_bad_code"));
+    const album = await campaignAlbum(ctx, body.album_id);
+    const id = code ? await ctx.db.addCampaign(name, code, album) : await newCampaign(ctx, name, album);
+    if (id === null) throw new HttpError(409, ctx.t("adm_campaign_taken"));
+    return { id };
+  }],
+  // The link itself never changes: it may already be printed somewhere.
+  ["PATCH", /^\/api\/admin\/campaigns\/(\d+)$/, async ({ ctx, id, request }) => {
+    const body = await readJson(request);
+    const changes: Record<string, unknown> = {};
+    if ("name" in body) changes.name = campaignName(body.name);
+    if ("album_id" in body) changes.album_id = await campaignAlbum(ctx, body.album_id);
+    await ctx.db.update("campaigns", id, changes);
+    return { ok: true };
+  }],
+  ["DELETE", /^\/api\/admin\/campaigns\/(\d+)$/, async ({ ctx, id }) => { await ctx.db.removeCampaign(id); return { ok: true }; }],
   ["POST", /^\/api\/admin\/artists$/, async (r) => {
     const { fields, photo } = await readForm(r.request);
     const name = required(fields.name, "Name is required");

@@ -1,10 +1,11 @@
 /** Admin panel in chat: finding, viewing, blocking and messaging users, and broadcasts. */
-import { broadcaster, copyMessage, type Draft, draftOf, isUnreachable } from "../broadcast.ts";
+import { broadcaster, copyMessage, type Draft, draftOf, isUnreachable, sendPersonal } from "../broadcast.ts";
 import { isAdmin } from "../config.ts";
 import type { Ctx } from "../context.ts";
 import { type Audience, isAudience, type UserFilter, type UserRow, userName } from "../db.ts";
 import { detect, esc } from "../i18n.ts";
 import { adm, btn, kb, PAGE_SIZE } from "../keyboards.ts";
+import { mayBeTooLong, ownValues } from "../placeholders.ts";
 import { type CallbackQuery, type Message, TelegramError } from "../telegram.ts";
 import { show, type View } from "./user.ts";
 
@@ -68,10 +69,15 @@ export async function openBroadcast(ctx: Ctx, chat: number, uid: number): Promis
 async function previewBroadcast(ctx: Ctx, m: Message): Promise<void> {
   const { t } = ctx;
   const draft = draftOf(ctx, m);
+  if (draft.personal && mayBeTooLong(draft.personal.html, draft.personal.caption ? 1024 : 4096)) {
+    await ctx.tg.message(m.chat.id, t("adm_bc_too_long"));
+    return;
+  }
   let preview: number;
   try {
     // Users get copies of the preview, so editing the original afterwards changes nothing.
-    preview = (await copyMessage(ctx, m.chat.id, { ...draft, protect: false })).message_id;
+    const plain = { ...draft, protect: false };
+    preview = (await (draft.personal ? sendPersonal(ctx, m.chat.id, plain, await ownValues(ctx, m.from!.id)) : copyMessage(ctx, m.chat.id, plain))).message_id;
   } catch (e) {
     if (!(e instanceof TelegramError) || e.code !== 400) throw e;
     await ctx.tg.message(m.chat.id, t("adm_bc_bad"));
@@ -85,7 +91,7 @@ async function previewBroadcast(ctx: Ctx, m: Message): Promise<void> {
   }
   await ctx.db.setStep(m.from!.id, READY, { ...draft, messageId: preview });
   const go = (a: Audience, label: string) => btn(label, adm("bc_go", a, preview));
-  await ctx.tg.message(m.chat.id, t("adm_bc_confirm"), kb(
+  await ctx.tg.message(m.chat.id, (draft.personal ? `${t("adm_bc_personal")}\n\n` : "") + t("adm_bc_confirm"), kb(
     [go("all", t("adm_btn_bc_all", { n: n.all }))],
     // One language is only worth offering when both have users.
     n.ar > 0 && n.en > 0 ? [go("ar", t("adm_btn_bc_ar", { n: n.ar })), go("en", t("adm_btn_bc_en", { n: n.en }))] : [],
@@ -189,9 +195,9 @@ export async function peopleCallback(ctx: Ctx, cb: CallbackQuery, action: string
       const draft = ready?.step === READY && ready.data.messageId === id && isAudience(kind) ? await db.takeStep(uid, READY) : null;
       await dropButtons();
       if (!draft) return t("adm_bc_expired");
-      const { fromChat, messageId, protect } = draft as Draft;
+      const { fromChat, messageId, protect, personal } = draft as Draft;
       const total = (await db.audienceCounts(uid))[kind as Audience];
-      await broadcaster(ctx.env).start({ fromChat, messageId, protect }, { adminId: uid, chatId: chat, lang: ctx.lang, audience: kind as Audience, total });
+      await broadcaster(ctx.env).start({ fromChat, messageId, protect, personal }, { adminId: uid, chatId: chat, lang: ctx.lang, audience: kind as Audience, total });
       return t("adm_bc_started");
     }
     case "bc_no":
