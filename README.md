@@ -210,7 +210,7 @@ cp .env.example .env   # fill in BOT_TOKEN, ADMIN_IDS, WEBAPP_URL
 docker compose up -d --build
 ```
 
-The web server listens on port 8080. Put it behind any HTTPS reverse proxy (nginx, Caddy, Cloudflare Tunnel…) and set `WEBAPP_URL=https://your-domain/app/`.
+The web server listens on port 8080 of this machine only (`127.0.0.1`; change `ports` in `docker-compose.yml` if your proxy runs elsewhere). Put it behind any HTTPS reverse proxy (nginx, Caddy, Cloudflare Tunnel…) and set `WEBAPP_URL=https://your-domain/app/`.
 
 ### Manually
 
@@ -232,7 +232,7 @@ python -m albumsbot.main
 | `DATABASE_PATH` | no | SQLite file (default `data/albums.db`) |
 | `BACKUP_INTERVAL_HOURS` | no | How often the database is sent to admins silently (default `24`, `0` turns it off) |
 | `STORAGE_CHAT_ID` | no | Private channel where the bot is admin; files uploaded from the web admin panel are stored there. Default: the uploading admin's own chat with the bot |
-| `WEBHOOK_BASE_URL`, `WEBHOOK_SECRET` | no | Use a webhook (`{WEBHOOK_BASE_URL}/telegram/webhook`) instead of long polling |
+| `WEBHOOK_BASE_URL`, `WEBHOOK_SECRET` | no | Use a webhook (`{WEBHOOK_BASE_URL}/telegram/webhook`) instead of long polling. Without a secret of your own, one is made from the bot token |
 | `PROTECT_CONTENT` | no | `1` (default) sends songs protected: no forwarding or saving. `0` turns it off |
 | `INIT_DATA_MAX_AGE` | no | Seconds a Mini App session stays valid (default `3600`) |
 | `API_RATE_PER_MINUTE`, `SEND_RATE_PER_MINUTE` | no | Per-user limits (defaults `120` and `10`) |
@@ -250,8 +250,8 @@ When `WEBAPP_URL` is set, the bot sets its chat **menu button** to open the app 
 ## Security
 
 - **Signed sessions.** Every Mini App API call carries Telegram's `initData`. The server checks its HMAC-SHA256 signature against your bot token (constant-time compare), rejects duplicate fields, malformed data and an `auth_date` in the future, and rejects sessions older than `INIT_DATA_MAX_AGE` seconds (default **3600**, one hour; it can't be turned off). When a session expires the app asks the user to close and reopen it, which gives it fresh `initData`.
-- **Admins** are recognised only by the signed user id matched against `ADMIN_IDS`, for both the chat panel and the `/api/admin/*` endpoints.
-- **Rate limits** per user: `API_RATE_PER_MINUTE` (default 120) API calls and `SEND_RATE_PER_MINUTE` (default 10) song-sending requests per minute. Listener requests are limited to 64 KB, and at most 200 songs per request.
+- **Admins** are recognised only by the signed user id matched against `ADMIN_IDS`, for both the chat panel and the `/api/admin/*` endpoints. The chat panel only works in an admin's private chat with the bot, never in a group.
+- **Rate limits** per user: `API_RATE_PER_MINUTE` (default 120) API calls and `SEND_RATE_PER_MINUTE` (default 10) song-sending requests per minute. On Cloudflare the same limits (120 and 10) also cover the chat. Listener requests are limited to 64 KB, and at most 200 songs per request.
 - **Browser hardening:** a strict Content-Security-Policy (only this site's scripts plus Telegram's SDK, framing only by Telegram Web), `nosniff`, `no-referrer`, HSTS, and `no-store` caching for API responses. All text from the database is HTML-escaped before it's shown.
 - **No file ids leak:** the API never returns Telegram `file_id`s to listeners. (Admins get those of large songs, for `scripts/large_songs.py`.) Telegram's file addresses contain the bot token, so audio and covers always pass through the server. Cover images are served through links signed with an HMAC, so they can't be enumerated.
 - **Behind Cloudflare,** the installer only accepts connections from Cloudflare's IP ranges (`CF_ONLY=yes`), so nobody can reach the server directly over plain HTTP around Cloudflare. Telegram itself always opens the app over HTTPS. Cloudflare's Automatic mode should pick Full, because the server offers HTTPS, which encrypts the Cloudflare-to-server leg too. Pick Full or Full (strict) yourself if you want that guaranteed.

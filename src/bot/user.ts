@@ -63,6 +63,9 @@ async function start(ctx: Ctx, m: Message): Promise<void> {
   }
 }
 
+/** Whether this user may ask for another song or video now. The app counts towards the same limit. */
+const maySend = async (ctx: Ctx, uid: number): Promise<boolean> => (await ctx.env.SEND_LIMITER.limit({ key: String(uid) })).success;
+
 /** t.me/<bot>?start=song_12 | album_3 | artist_1: open the bot straight on that item. */
 async function openLink(ctx: Ctx, m: Message, kind: string, id: number): Promise<void> {
   const uid = m.from!.id;
@@ -72,6 +75,7 @@ async function openLink(ctx: Ctx, m: Message, kind: string, id: number): Promise
       await ctx.tg.message(m.chat.id, ctx.t("song_gone"));
       return start(ctx, m);
     }
+    if (!(await maySend(ctx, uid))) return void (await ctx.tg.message(m.chat.id, ctx.t("err_send_rate")));
     await ctx.tg.message(m.chat.id, `🎵 <b>${esc(song.title)}</b>\n💿 ${esc(song.album_title)} · 🎤 ${esc(song.artist_name)}`);
     await sendSongs(ctx, uid, [song], "bot", "song");
     return;
@@ -153,6 +157,7 @@ export async function show(ctx: Ctx, cb: CallbackQuery, [text, markup]: View): P
 export async function userCallback(ctx: Ctx, cb: CallbackQuery, parts: string[]): Promise<void> {
   const uid = cb.from.id;
   const [prefix, a, b, c] = parts;
+  const tooFast = () => answer(ctx, cb, ctx.t("err_send_rate"), true);
   switch (prefix) {
     case "nav": {
       const [id, page] = [Number(b) || 0, Number(c) || 0];
@@ -167,18 +172,21 @@ export async function userCallback(ctx: Ctx, cb: CallbackQuery, parts: string[])
     case "song": {
       const song = await ctx.db.getSong(Number(a) || 0);
       if (!song) return void (await answer(ctx, cb, ctx.t("song_gone"), true));
+      if (!(await maySend(ctx, uid))) return void (await tooFast());
       await answer(ctx, cb, ctx.t("sending_song", { title: song.title }));
       return void (await sendSongs(ctx, uid, [song], "bot", "song"));
     }
     case "video": {
       const song = await ctx.db.getSong(Number(a) || 0);
       if (!song?.video_file_id) return void (await answer(ctx, cb, ctx.t(song ? "video_gone" : "song_gone"), true));
+      if (!(await maySend(ctx, uid))) return void (await tooFast());
       await answer(ctx, cb, ctx.t("sending_video", { title: song.title }));
       return void (await sendVideo(ctx, uid, song));
     }
     case "all": {
       const songs = await ctx.db.listSongs(Number(a) || 0);
       if (!songs.length) return void (await answer(ctx, cb, ctx.t("album_empty"), true));
+      if (!(await maySend(ctx, uid))) return void (await tooFast());
       await answer(ctx, cb, ctx.t("sending_songs", { n: songs.length }));
       return void (await sendSongs(ctx, uid, songs, "bot", "album"));
     }

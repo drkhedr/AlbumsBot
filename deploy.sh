@@ -32,6 +32,7 @@
 #
 # Re-running the same command updates the code and restarts the bot; your .env and database are kept.
 set -euo pipefail
+umask 022
 
 REPO_URL="${REPO_URL:-https://github.com/drkhedr/AlbumsBot.git}"
 BRANCH="${BRANCH:-main}"
@@ -57,6 +58,12 @@ ask() { # ask VAR "Question" [secret]
   if [ "${3:-}" = secret ]; then read -rsp "$q: " ans </dev/tty; echo >/dev/tty
   else read -rp "$q: " ans </dev/tty; fi
   printf -v "$var" '%s' "$ans"
+}
+
+# Give the code to root, so that the service can't change what root runs on the next update.
+own_code() {
+  find "$INSTALL_DIR" -path "$INSTALL_DIR/data" -prune -o -path "$ENV_FILE" -prune -o ! -type l \
+    -exec chown root:root {} + -exec chmod go-w,go+rX {} +
 }
 
 # True if something already listens on 127.0.0.1:$1 (or on all addresses at that port).
@@ -305,9 +312,10 @@ fi
 
 say "Fetching code ($BRANCH)"
 if [ -d "$INSTALL_DIR/.git" ]; then
-  # The checkout belongs to the service user, so tell git (running as root) that it's ours to update;
-  # otherwise git refuses with "detected dubious ownership".
-  repo_git() { git -c safe.directory="$INSTALL_DIR" -C "$INSTALL_DIR" "$@"; }
+  # Installs made by earlier versions also gave the code to the service user. Take it back first, because
+  # the commands below run parts of it as root.
+  own_code
+  repo_git() { git -C "$INSTALL_DIR" "$@"; }
   repo_git fetch -q origin "$BRANCH"
   repo_git checkout -q -B "$BRANCH" "origin/$BRANCH"
   repo_git reset -q --hard "origin/$BRANCH"
@@ -367,8 +375,17 @@ else
   DOMAIN="$(sed -n 's#^WEBAPP_URL=https://\([^/]*\)/.*#\1#p' "$ENV_FILE")"
 fi
 
-mkdir -p "$INSTALL_DIR/data"
-chown -R "$APP_USER:$APP_USER" "$INSTALL_DIR"
+# The service may only write its data. It can read .env (which has the bot token), other users can't.
+own_code
+chown "root:$APP_USER" "$ENV_FILE"
+chmod 640 "$ENV_FILE"
+install -d -m 700 "$INSTALL_DIR/data"
+chown -R "$APP_USER:$APP_USER" "$INSTALL_DIR/data"
+DB_PATH="$(sed -n 's/^DATABASE_PATH=//p' "$ENV_FILE" | tail -n 1)"
+case "$DB_PATH" in
+  ""|data/*|"$INSTALL_DIR"/data/*) ;;
+  *) warn "DATABASE_PATH is $DB_PATH: make sure the user $APP_USER can write in that folder." ;;
+esac
 
 PROXY_MODE=none
 if [ -n "${DOMAIN:-}" ] && [ "$DOMAIN" != none ]; then
@@ -478,6 +495,9 @@ EnvironmentFile=$ENV_FILE
 ExecStart=$INSTALL_DIR/.venv/bin/python -m albumsbot.main
 Restart=always
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
 
 [Install]
 WantedBy=multi-user.target
