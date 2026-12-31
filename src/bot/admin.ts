@@ -7,6 +7,7 @@ import { RESTORE_STEP } from "../maintenance.ts";
 import { type Button, type CallbackQuery, type FileInfo, htmlText, type Markup, MAX_DOWNLOAD, type Message } from "../telegram.ts";
 import { makeSetupKey } from "../web/auth.ts";
 import { askRefund, donationsView, refund, replyToSupport } from "./donate.ts";
+import { campaignCallback, campaignMessage, openCampaigns } from "./growth.ts";
 import { openBroadcast, openUsers, peopleCallback, peopleMessage } from "./people.ts";
 import { videoCallback, videoMessage } from "./videos.ts";
 import { answer, fillName, renderAlbum, renderArtist, renderHome, show, START_KEY, startKey, startTemplate, type View } from "./user.ts";
@@ -16,6 +17,7 @@ function menuKb(ctx: Ctx): Markup {
   return kb(
     [btn(t("adm_btn_stats"), adm("stats")), btn(t("adm_btn_donations"), adm("donations"))],
     [btn(t("adm_btn_users"), adm("users", "all")), btn(t("adm_btn_broadcast"), adm("bc"))],
+    [btn(t("adm_btn_campaigns"), adm("campaigns"))],
     [btn(t("adm_btn_artist"), adm("add_artist")), btn(t("adm_btn_album"), adm("add_album")), btn(t("adm_btn_songs"), adm("add_songs"))],
     [btn(t("adm_btn_start_en"), adm("start_msg", "en")), btn(t("adm_btn_start_ar"), adm("start_msg", "ar"))],
     [btn(t("adm_btn_backup"), adm("backup")), btn(t("adm_btn_restore"), adm("restore"))],
@@ -115,6 +117,10 @@ export async function adminMessage(ctx: Ctx, m: Message, command: string | null)
       return true;
     case "broadcast":
       await openBroadcast(ctx, chat, uid);
+      return true;
+    case "campaigns":
+      await db.clearStep(uid);
+      await openCampaigns(ctx, chat);
       return true;
     case "backup":
       await maintenance(ctx).enqueue({ type: "backup", chatId: chat, lang: ctx.lang });
@@ -225,7 +231,7 @@ export async function adminMessage(ctx: Ctx, m: Message, command: string | null)
       return true;
     }
   }
-  return (await videoMessage(ctx, m, command, step, data)) || peopleMessage(ctx, m, command, step, data);
+  return (await videoMessage(ctx, m, command, step, data)) || (await campaignMessage(ctx, m, command, step)) || peopleMessage(ctx, m, command, step, data);
 }
 
 // ---- buttons ---------------------------------------------------------------------------
@@ -330,6 +336,13 @@ export async function adminCallback(ctx: Ctx, cb: CallbackQuery, parts: string[]
     case "video_nolink":
     case "video_nofile":
       notice = await videoCallback(ctx, cb, action, id, Number(rawPage) || 0);
+      break;
+    case "campaigns":
+    case "campaign":
+    case "campaign_new":
+    case "campaign_del":
+    case "campaign_del_ok":
+      notice = await campaignCallback(ctx, cb, action, id, Number(rawPage) || 0);
       break;
     case "del": {
       const name = kind === "artist" ? (await db.getArtist(id))?.name

@@ -18,6 +18,9 @@ export const kb = (...rows: (Button | null | undefined | false)[][]): Markup => 
   inline_keyboard: rows.map((r) => r.filter((b): b is Button => !!b)).filter((r) => r.length),
 });
 
+/** t.me/<bot>?start=<kind>_<id>. Besides songs, albums and artists: ref_<invite code> and c_<campaign code>. */
+export const startLink = (botName: string, kind: string, id: number | string) => `https://t.me/${botName}?start=${kind}_${id}`;
+
 /** 'song_12' → ["song", 12]. Anything else → null. */
 export function parsePayload(payload: string): ["song" | "album" | "artist", number] | null {
   const m = /^(song|album|artist)_(\d{1,12})$/.exec(payload.trim());
@@ -25,9 +28,9 @@ export function parsePayload(payload: string): ["song" | "album" | "artist", num
 }
 
 /** Opens Telegram's "share to chat" picker with the t.me/<bot>?start=… link. */
-export function shareButton(botName: string | null, label: string, kind: string, id: number, text: string): Button | null {
+export function shareButton(botName: string | null, label: string, kind: string, id: number | string, text: string): Button | null {
   if (!botName) return null;
-  const q = new URLSearchParams({ url: `https://t.me/${botName}?start=${kind}_${id}`, text });
+  const q = new URLSearchParams({ url: startLink(botName, kind, id), text });
   return { text: label, url: `https://t.me/share/url?${q}` };
 }
 
@@ -62,7 +65,7 @@ export function artistsKb(ctx: Ctx, artists: Artist[], page: number, admin: bool
     ...pageOf(artists, page).map((a) => [btn(`🎤 ${a.name} (${a.album_count})`, nav("artist", a.id))]),
     pager(artists.length, page, (p) => nav("home", 0, p)),
     [webappButton(ctx)],
-    [btn(ctx.t("btn_donate"), "donate")],
+    [btn(ctx.t("btn_invite"), "invite"), btn(ctx.t("btn_donate"), "donate")],
     [admin && btn(ctx.t("btn_admin_panel"), adm("menu"))],
   );
 }
@@ -73,7 +76,7 @@ export function albumsKb(ctx: Ctx, artist: Artist, albums: Album[], page: number
     pager(albums.length, page, (p) => nav("artist", artist.id, p)),
     [admin && btn(ctx.t("btn_delete_artist"), adm("del", "artist", artist.id))],
     [showBack && btn(ctx.t("btn_back_artists"), nav("home")), webappButton(ctx, `?artist=${artist.id}`)],
-    [!showBack && btn(ctx.t("btn_donate"), "donate")],
+    [!showBack && btn(ctx.t("btn_invite"), "invite"), !showBack && btn(ctx.t("btn_donate"), "donate")],
     [admin && !showBack && btn(ctx.t("btn_admin_panel"), adm("menu"))],
   );
 }

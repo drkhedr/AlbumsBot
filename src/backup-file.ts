@@ -25,6 +25,9 @@ export const COLUMNS = {
   song_videos: ["song_id", "url", "file_id", "kind"],
   users: ["id", "username", "first_name", "last_name", "language_code", "joined_at", "last_seen", "lang"],
   user_status: ["user_id", "blocked", "unreachable"],
+  referral_codes: ["user_id", "code"],
+  campaigns: ["id", "name", "code", "album_id", "opens", "created_at"],
+  referrals: ["user_id", "referrer_id", "campaign_id", "created_at"],
   settings: ["key", "value"],
   donations: ["user_id", "amount", "charge_id", "created_at", "refunded_at"],
   downloads: ["user_id", "song_id", "album_id", "source", "kind", "created_at"],
@@ -93,6 +96,8 @@ export class BackupFile {
   }
 
   close(): void { this.db.close(); }
+
+  has(table: Table): boolean { return columnsOf(this.db, table).length > 0; }
 
   counts(): Counts {
     const n = (t: Table) => (columnsOf(this.db, t).length ? Number(this.db.exec(`SELECT COUNT(*) FROM ${t}`)[0].values[0][0]) : 0);

@@ -13,6 +13,9 @@ export interface Message {
   text?: string;
   caption?: string;
   entities?: Entity[];
+  caption_entities?: Entity[];
+  link_preview_options?: Record<string, unknown>;
+  show_caption_above_media?: boolean;
   photo?: FileInfo[];
   audio?: FileInfo;
   video?: FileInfo;
