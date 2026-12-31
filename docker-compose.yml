@@ -5,7 +5,7 @@ services:
     environment:
       DATABASE_PATH: /app/data/albums.db
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080" # only for a reverse proxy on this machine, which adds HTTPS
     volumes:
       - ./data:/app/data
     restart: unless-stopped
