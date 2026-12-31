@@ -1,5 +1,6 @@
 /** Playing songs inside the Mini App: signed links, and streaming the audio from Telegram.
     Telegram's own file address contains the bot token, so the audio always passes through here. */
+import { isAdmin } from "../config.ts";
 import type { Ctx } from "../context.ts";
 import type { Song } from "../db.ts";
 import { MAX_DOWNLOAD, type Message, retrying, TelegramError } from "../telegram.ts";
@@ -115,6 +116,8 @@ export async function play(ctx: Ctx, request: Request, url: URL): Promise<Respon
     || request.headers.get("Sec-Fetch-Dest") === "document") throw new HttpError(404, "Not found");
   if (Number(until) < Date.now() / 1000) throw new HttpError(403, "This link has expired. Open the app again.", "expired");
   if (!(await ctx.env.API_LIMITER.limit({ key: `play:${user}` })).success) throw new HttpError(429, "Too many requests. Please slow down.");
+  // The link may have been made before an admin blocked this user.
+  if (!isAdmin(ctx.cfg, Number(user)) && (await ctx.db.isBlocked(Number(user)))) throw new HttpError(403, "Forbidden", "blocked");
   const song = await ctx.db.getSong(id);
   if (!song) throw new HttpError(404, "Song not found");
 
