@@ -63,6 +63,7 @@ export async function startBot(vars = {}) {
       sendAudio: () => ({ ...message, audio: { file_id: `aud${n}`, file_unique_id: `u${n}`, duration: 180 } }),
       sendPhoto: () => ({ ...message, photo: [{ file_id: "small" }, { file_id: `pho${n}` }] }),
       sendMessage: () => message,
+      sendVideo: () => message, sendAnimation: () => message,
       copyMessage: () => ({ message_id: n }),
       sendDocument: () => {
         const data = call.files.file?.data;

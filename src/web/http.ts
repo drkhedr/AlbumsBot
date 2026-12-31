@@ -8,7 +8,7 @@ export class HttpError extends Error {
 const CSP = [
   "default-src 'self'", "script-src 'self' https://telegram.org", "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:", "connect-src 'self'", "font-src 'self'", "object-src 'none'", "base-uri 'none'",
-  "form-action 'self'",
+  "form-action 'self'", "frame-src https://www.youtube-nocookie.com", // the video pop-up
   // Telegram Web shows Mini Apps in an iframe; nobody else may frame us.
   "frame-ancestors https://web.telegram.org https://*.telegram.org",
 ].join("; ");
@@ -18,7 +18,9 @@ export function secured(res: Response, path: string): Response {
   const h = out.headers;
   h.set("Content-Security-Policy", path.startsWith("/setup") ? CSP.replace(/frame-ancestors.*/, "frame-ancestors 'none'") : CSP);
   h.set("X-Content-Type-Options", "nosniff");
-  h.set("Referrer-Policy", "no-referrer");
+  // YouTube's player refuses to play (error 153) unless it's told which site it's on; other sites only get the domain.
+  // The setup page's address contains a key, so it never tells anyone.
+  h.set("Referrer-Policy", path.startsWith("/setup") ? "no-referrer" : "strict-origin-when-cross-origin");
   h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
   h.set("Strict-Transport-Security", "max-age=31536000");
   h.set("Cross-Origin-Opener-Policy", "same-origin");
