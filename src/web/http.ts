@@ -25,5 +25,7 @@ export function secured(res: Response, path: string): Response {
   h.set("Strict-Transport-Security", "max-age=31536000");
   h.set("Cross-Origin-Opener-Policy", "same-origin");
   if (/^\/(api|setup)\//.test(path) && !/^\/api\/(cover|play)\//.test(path)) h.set("Cache-Control", "no-store");
+  // Fonts never change under the same name, so a phone downloads them once and later opens show them at once.
+  if ((res.ok || res.status === 304) && path.startsWith("/app/static/fonts/")) h.set("Cache-Control", "public, max-age=31536000, immutable");
   return out;
 }

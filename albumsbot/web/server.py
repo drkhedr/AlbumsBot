@@ -93,6 +93,8 @@ async def _add_security_headers(request: web.Request, response: web.StreamRespon
         response.headers.setdefault(k, v)
     if request.path.startswith("/api/") and not request.path.startswith("/api/cover/"):
         response.headers["Cache-Control"] = "no-store"
+    elif request.path.startswith("/app/static/fonts/") and response.status < 400:  # never change under the same name
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
 
 
 @web.middleware
