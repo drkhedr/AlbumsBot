@@ -14,6 +14,8 @@ export interface UserRow {
   id: number; username: string | null; first_name: string | null; last_name: string | null; language_code: string | null; lang: string | null;
   joined_at: string; last_seen: string; blocked: number; unreachable: number;
 }
+/** A channel people must join. ``id`` is Telegram's chat id. */
+export interface Channel { id: number; title: string; link: string }
 export interface Campaign { id: number; name: string; code: string; album_id: number | null; album_title: string | null; created_at: string;
   /** Times its link was opened, new people it brought, and how many of those got a song. */
   opens: number; joined: number; listeners: number }
@@ -101,6 +103,8 @@ export const DOWNLOAD_INDEXES = [
 const WORKER_TABLES = [
   // An admin's current step in a chat conversation (adding an album, editing the start message…).
   "CREATE TABLE IF NOT EXISTS admin_state (user_id INTEGER PRIMARY KEY, step TEXT NOT NULL, data TEXT NOT NULL)",
+  // People who were in all required channels (their ids, as a list) at that time, so Telegram isn't asked on every tap.
+  "CREATE TABLE IF NOT EXISTS join_checks (user_id INTEGER PRIMARY KEY, channels TEXT NOT NULL, checked_at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 ];
 
@@ -118,6 +122,9 @@ const CAMPAIGNS = `SELECT c.*, al.title AS album_title, COALESCE(r.joined, 0) AS
   LEFT JOIN (SELECT campaign_id, COUNT(*) AS joined, SUM(user_id IN (SELECT user_id FROM downloads)) AS listeners
     FROM referrals WHERE campaign_id IS NOT NULL GROUP BY campaign_id) r ON r.campaign_id = c.id`;
 const CAN_GET_BROADCASTS = "COALESCE(st.blocked, 0) = 0 AND COALESCE(st.unreachable, 0) = 0";
+
+/** Setting: the channels people must join, as JSON. */
+const CHANNELS_KEY = "join_channels";
 
 let schemaReady: Promise<unknown> | null = null; // once per isolate
 
@@ -180,6 +187,21 @@ export class Db {
   async takeStep(userId: number, step: string): Promise<Record<string, any> | null> {
     const row = await this.one<{ data: string }>("DELETE FROM admin_state WHERE user_id = ? AND step = ? RETURNING data", userId, step);
     return row && JSON.parse(row.data);
+  }
+
+  // ---- required channels -----------------------------------------------------------
+  async listChannels(): Promise<Channel[]> { return JSON.parse((await this.getSetting(CHANNELS_KEY)) ?? "[]"); }
+  setChannels(channels: Channel[]): Promise<void> { return this.setSetting(CHANNELS_KEY, channels.length ? JSON.stringify(channels) : null); }
+  /** The required channels, and for which ones this person last passed the check. */
+  async joinState(userId: number): Promise<{ channels: Channel[]; passed: string | null; passed_at: number | null }> {
+    const row = await this.one<{ channels: string | null; passed: string | null; passed_at: number | null }>(
+      `SELECT (SELECT value FROM settings WHERE key = ?2) AS channels, j.channels AS passed, j.checked_at AS passed_at
+       FROM (SELECT 1) LEFT JOIN join_checks j ON j.user_id = ?1`, userId, CHANNELS_KEY);
+    return { channels: JSON.parse(row?.channels ?? "[]"), passed: row?.passed ?? null, passed_at: row?.passed_at ?? null };
+  }
+  async setJoinPassed(userId: number, channels: string, at: number): Promise<void> {
+    await this.run(`INSERT INTO join_checks (user_id, channels, checked_at) VALUES (?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET channels = excluded.channels, checked_at = excluded.checked_at`, userId, channels, at);
   }
 
   // ---- users ---------------------------------------------------------------------

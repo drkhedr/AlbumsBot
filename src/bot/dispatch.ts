@@ -6,6 +6,7 @@ import { ADMIN_ONLY } from "../setup.ts";
 import { TelegramError, type Update } from "../telegram.ts";
 import { adminCallback, adminMessage } from "./admin.ts";
 import { checkPayment, paymentHelp, recordPayment, thank } from "./donate.ts";
+import { holdCallback, holdMessage } from "./join.ts";
 import { answer, userCallback, userMessage } from "./user.ts";
 
 export async function handleUpdate(base: Ctx, update: Update): Promise<void> {
@@ -40,7 +41,7 @@ export async function handleUpdate(base: Ctx, update: Update): Promise<void> {
         if (cb.message && cb.message.chat.type !== "private") await answer(ctx, cb, ctx.t("adm_private_only"), true);
         else await adminCallback(ctx, cb, parts);
       }
-      else await userCallback(ctx, cb, parts);
+      else if (isAdmin(ctx.cfg, from.id) || !(await holdCallback(ctx, cb, parts))) await userCallback(ctx, cb, parts);
     } else if (m) {
       const [, command, bot, args] = /^\/(\w+)(?:@(\w+))?(?:\s+([\s\S]*))?$/.exec(m.text ?? "") ?? [];
       if (bot && bot.toLowerCase() !== ctx.botName?.toLowerCase()) return; // for another bot in a group
@@ -52,7 +53,7 @@ export async function handleUpdate(base: Ctx, update: Update): Promise<void> {
           await ctx.tg.message(m.chat.id, ctx.t("adm_private_only"));
           return;
         }
-      }
+      } else if (await holdMessage(ctx, m, name, args ?? "")) return;
       await userMessage(ctx, m, name, args ?? "");
     }
   } catch (e) {

@@ -2,10 +2,11 @@
 import { invoiceLink, MAX_STARS, parseStars, refundDonation, starBalance } from "../bot/donate.ts";
 import { startKey, defaultStart, fillName, START_KEY, startTemplate } from "../bot/user.ts";
 import { CAMPAIGN_CODE, newCampaign } from "../bot/growth.ts";
+import { addChannel, askChannel, ChannelError, checkChannels, missingChannels, parseChannel, removeChannel } from "../bot/join.ts";
 import { broadcaster, type Draft, isUnreachable, personalText } from "../broadcast.ts";
 import { isAdmin } from "../config.ts";
 import { type Ctx, withLang } from "../context.ts";
-import { type Album, type Artist, isAudience, isUserFilter, type Song } from "../db.ts";
+import { type Album, type Artist, type Channel, isAudience, isUserFilter, type Song } from "../db.ts";
 import { sendSongs, sendVideo } from "../delivery.ts";
 import { detect, esc, isLang, LANGS } from "../i18n.ts";
 import { LAST_BACKUP_KEY } from "../maintenance.ts";
@@ -27,7 +28,9 @@ const USERS_PAGE = 30;
 const DONATIONS_PAGE = 20;
 const MAX_JSON = 64 * 1024;
 
-interface Req { ctx: Ctx; user: WebUser; savedLang: string | null; admin: boolean; request: Request; url: URL; id: number }
+interface Req { ctx: Ctx; user: WebUser; savedLang: string | null; admin: boolean; request: Request; url: URL; id: number;
+  /** Required channels the user isn't in. */
+  missing: () => Promise<Channel[]> }
 type Handler = (r: Req) => Promise<unknown>;
 
 /** Replace Telegram file ids with a signed cover link before a row goes to the browser. */
@@ -169,8 +172,9 @@ async function addSong(r: Req): Promise<unknown> {
 // ---- endpoints -------------------------------------------------------------------------------
 
 const routes: [method: string, path: RegExp, handler: Handler][] = [
-  ["GET", /^\/api\/me$/, async ({ ctx, user, admin, savedLang }) => (
-    { user, is_admin: admin, can_manage: true, can_play: true, can_message: true, can_donate: true, can_invite: !!ctx.botName, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
+  ["GET", /^\/api\/me$/, async ({ ctx, user, admin, savedLang, missing }) => (
+    // join: channels to join before anything else works
+    { user, join: (await missing()).map(({ title, link }) => ({ title, link })), is_admin: admin, can_manage: true, can_play: true, can_message: true, can_donate: true, can_invite: !!ctx.botName, bot_username: ctx.botName, lang: ctx.lang, lang_choice: savedLang ?? "auto" }
   )],
   // Shared with the bot's /language setting.
   ["PUT", /^\/api\/me\/lang$/, async ({ ctx, user, request }) => {
@@ -267,6 +271,7 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
       default_start_messages: Object.fromEntries(LANGS.map((l) => [l, defaultStart(l)])),
       backup_interval_hours: ctx.cfg.backupIntervalHours,
       last_backup_at: last ? Number(last) : null,
+      channels: (await ctx.db.listChannels()).length,
     };
   }],
   // The new text is first sent to the admin as a preview, so Telegram validates the HTML.
@@ -367,6 +372,19 @@ const routes: [method: string, path: RegExp, handler: Handler][] = [
   ["POST", /^\/api\/admin\/broadcast\/stop$/, async ({ ctx, request }) => (
     { ok: await broadcaster(ctx.env).stop(int((await readJson(request)).id, "id")) }
   )],
+  ["GET", /^\/api\/admin\/channels$/, async ({ ctx }) => ({ channels: await checkChannels(ctx) })],
+  ["POST", /^\/api\/admin\/channels$/, async ({ ctx, request }) => {
+    const chat = parseChannel(String((await readJson(request)).channel ?? ""));
+    try {
+      if (!chat) throw new ChannelError("adm_ch_bad");
+      return await addChannel(ctx, chat);
+    } catch (e) {
+      throw e instanceof ChannelError ? new HttpError(400, ctx.t(e.key, e.vars)) : e;
+    }
+  }],
+  // Telegram's own list of channels only opens from a button in the chat.
+  ["POST", /^\/api\/admin\/channels\/ask$/, async ({ ctx, user }) => { await askChannel(ctx, user.id); return { ok: true }; }],
+  ["DELETE", /^\/api\/admin\/channels\/(-\d+)$/, async ({ ctx, id }) => { await removeChannel(ctx, id); return { ok: true }; }],
   ["GET", /^\/api\/admin\/campaigns$/, async ({ ctx }) => {
     const [campaigns, inviters] = await Promise.all([ctx.db.listCampaigns(), ctx.db.topInviters(20)]);
     return { campaigns, inviters };
@@ -522,11 +540,14 @@ export async function handleApi(base: Ctx, request: Request, url: URL, exec: Exe
   const { lang: saved, blocked } = await base.db.touchUser(user);
   const ctx = withLang(base, detect(user.language_code, saved));
   if (blocked && !admin) throw new HttpError(403, ctx.t("err_blocked"), "blocked");
+  const missing = async () => (admin ? [] : missingChannels(ctx, user.id));
+  // Everything else waits until they have joined. The app shows the channels from /api/me.
+  if (!/^\/api\/me(\/lang)?$/.test(path) && (await missing()).length) throw new HttpError(403, ctx.t("join_first"), "join");
   for (const [method, pattern, handler] of routes) {
     const m = method === request.method && pattern.exec(path);
     if (!m) continue;
     try {
-      return json(await handler({ ctx, user, savedLang: saved, admin, request, url, id: Number(m[1]) }));
+      return json(await handler({ ctx, user, savedLang: saved, admin, request, url, id: Number(m[1]), missing }));
     } catch (e) {
       if (!(e instanceof TelegramError)) throw e;
       if (e.code === 403) throw new HttpError(403, ctx.t("err_start_bot"));
