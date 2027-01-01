@@ -4,22 +4,30 @@ import { withLang } from "../context.ts";
 import type { Channel } from "../db.ts";
 import { esc, type Key } from "../i18n.ts";
 import { adm, btn, kb, parsePayload } from "../keyboards.ts";
-import { type CallbackQuery, type ChatMember, type Message, TelegramError } from "../telegram.ts";
+import { type CallbackQuery, type ChatMember, type Message, TelegramError, type Update } from "../telegram.ts";
 import { supportMessage } from "./donate.ts";
 import { answer, arrive, openStart, show, type View } from "./user.ts";
 
 export const MAX_CHANNELS = 10; // each one is a question to Telegram; the free plan allows 50 per request
-/** How long someone who is in every channel isn't checked again. Leaving a channel is noticed after this time. */
-const PASS_SECONDS = 10 * 60;
+/** How long someone who is in every channel isn't checked again. Telegram reports it when people leave (memberChanged);
+    this is for reports that don't arrive. */
+const PASS_SECONDS = 60;
 
 // ---- checking people --------------------------------------------------------------------
 
 type Answer = "in" | "out" | "broken" | "unknown";
 
+const isMember = (m: ChatMember) => ["creator", "administrator", "member"].includes(m.status) || (m.status === "restricted" && !!m.is_member);
+
+/** Someone left a channel: forget that they passed, so the next thing they do is checked again. */
+export async function memberChanged(ctx: Ctx, { new_chat_member: m }: NonNullable<Update["chat_member"]>): Promise<void> {
+  if (!isMember(m)) await ctx.db.clearJoinPassed(m.user.id);
+}
+
 async function ask(ctx: Ctx, channel: Channel, uid: number): Promise<Answer> {
   try {
     const m = await ctx.tg.call<ChatMember>("getChatMember", { chat_id: channel.id, user_id: uid });
-    return ["creator", "administrator", "member"].includes(m.status) || (m.status === "restricted" && m.is_member) ? "in" : "out";
+    return isMember(m) ? "in" : "out";
   } catch (e) {
     if (e instanceof TelegramError && e.code === 400 && /user not found|PARTICIPANT_ID_INVALID|USER_ID_INVALID/i.test(e.message)) return "out";
     // The bot is no longer an admin there, or the channel is gone. Anything else is a passing problem at Telegram's end.

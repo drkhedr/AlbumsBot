@@ -114,8 +114,15 @@
     })().finally(() => (checking = null));
     return checking;
   }
-  // Coming back from a channel: no need to tap the button.
-  document.addEventListener("visibilitychange", () => { if (joining && !document.hidden) checkJoined(); });
+  // Coming back to the app: they may have joined a channel meanwhile, or left one.
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden || !state.me || state.isAdmin) return;
+    if (joining) return checkJoined();
+    try {
+      const { join } = await api("/api/me");
+      if (join?.length && !joining) showJoin(join);
+    } catch (e) { /* the next tap shows what's wrong */ }
+  });
 
   // ---- UI helpers ----------------------------------------------------------------
   let toastTimer;
@@ -244,6 +251,7 @@
   Player.init({
     async problem(code, s, tapped) {
       if (code === "expired") return toast(T("reopen"));
+      if (code === "join") return void checkJoined();
       if (code !== "too_big" && code !== "format") return toast(T(code === "gone" ? "song_gone" : "play_failed"));
       if (!tapped) return toast(T("play_skipped", { title: s.title }));
       if (await confirmBox(T(code === "too_big" ? "play_too_big" : "play_format"))) sendSongs({ song_ids: [s.id] });

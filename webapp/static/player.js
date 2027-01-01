@@ -134,7 +134,7 @@
   }
 
   window.Player = {
-    /** problem(code, song, tapped): code is too_big, gone, expired, format or network. */
+    /** problem(code, song, tapped): code is too_big, gone, expired, join, format or network. */
     init(h) { hooks = h; },
     /** Tap on a song's play button: play it and then the rest of the list, or pause it. */
     tap(list, id) {
