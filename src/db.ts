@@ -199,6 +199,9 @@ export class Db {
        FROM (SELECT 1) LEFT JOIN join_checks j ON j.user_id = ?1`, userId, CHANNELS_KEY);
     return { channels: JSON.parse(row?.channels ?? "[]"), passed: row?.passed ?? null, passed_at: row?.passed_at ?? null };
   }
+  async clearJoinPassed(userId: number): Promise<void> {
+    await this.run("DELETE FROM join_checks WHERE user_id = ?", userId);
+  }
   async setJoinPassed(userId: number, channels: string, at: number): Promise<void> {
     await this.run(`INSERT INTO join_checks (user_id, channels, checked_at) VALUES (?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET channels = excluded.channels, checked_at = excluded.checked_at`, userId, channels, at);

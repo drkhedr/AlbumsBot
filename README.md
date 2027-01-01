@@ -124,7 +124,7 @@ Until then a large song offers to be sent to the chat instead.
 - Choose up to 10 channels that people must join before they can use the bot or the app: `/channels`, or **Settings → Channels people must join** in the app. With none in the list, everyone can use the bot.
 - **Adding one:** tap **Choose a channel** in the chat; Telegram adds the bot to it as an admin. For a public channel where the bot is already an admin, its @username or link is enough. The bot needs to be an admin to see who has joined, and **Invite users via link** to make a link to a private channel.
 - People who haven't joined see the channels with join buttons. After joining they go on to the song or album they came for, and invite and campaign links still count.
-- Someone who leaves a channel is noticed within 10 minutes. Songs already opened in the app can play until their link expires (6 hours at most).
+- Someone who leaves a channel is stopped the next time they tap, type, play a song or come back to the app. Telegram reports it to the bot; if a report is lost, it's noticed within a minute. Messages and songs already in their chat stay there.
 - Admins don't have to join. Payments, `/paysupport`, `/terms` and `/language` always work.
 - If the bot can't check a channel any more, for example because it's no longer an admin there, that channel isn't required until it's fixed, and admins get a message (once a day at most).
 - The list is one of the settings in a backup, so restoring a backup also brings back its list.

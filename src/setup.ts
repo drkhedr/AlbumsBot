@@ -13,8 +13,8 @@ export const WEBHOOK_PATH = "/telegram/webhook";
     connected before addresses were recorded). */
 export const CONNECTED = "connected";
 
-/** Without pre_checkout_query Telegram cancels every payment. */
-const UPDATES = ["message", "callback_query", "pre_checkout_query"];
+/** Without pre_checkout_query Telegram cancels every payment. chat_member tells when someone leaves a required channel. */
+const UPDATES = ["message", "callback_query", "pre_checkout_query", "chat_member"];
 
 /** Make Telegram send updates to ``origin`` and open the Mini App there. */
 async function connect(ctx: Ctx, origin: string): Promise<void> {
