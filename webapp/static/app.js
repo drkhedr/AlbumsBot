@@ -29,6 +29,10 @@
       showSessionError(data);
       throw Object.assign(new Error(data.error || T("unauthorized")), { session: true });
     }
+    if (data.code === "join") { // left a required channel, or the admin added one: show what to join
+      checkJoined();
+      throw Object.assign(new Error(data.error), { session: true });
+    }
     if (!res.ok) throw new Error(data.error || T("request_failed", { status: res.status }));
     return data;
   }
@@ -61,6 +65,57 @@
         : `<p class="sub">${T("outside_menu")}</p>`}
     </div>`;
   }
+
+  // ---- Required channels -----------------------------------------------------------
+  // The admin can require people to join channels first. Until then the API only answers /api/me.
+  let joining = false;
+  function showJoin(channels) {
+    joining = true;
+    setMainButton(null);
+    Player.pause();
+    if (VideoPopup.isOpen()) VideoPopup.close();
+    tg?.BackButton?.hide();
+    $("#modal").hidden = true;
+    $("#tabs").hidden = true;
+    $(".search").hidden = false; // only for the language button
+    document.documentElement.classList.add("must-join");
+    view.innerHTML = `<div class="landing">
+      <div class="landing-icon">📢</div>
+      <h1>${T("join_title")}</h1>
+      <p class="sub">${T("join_text")}</p>
+      <div class="list join-list">${channels.map((c, i) => `<div class="item"><div class="grow"><div class="name" dir="auto">${esc(c.title)}</div></div>
+        <button class="btn" data-join="${i}" aria-label="${esc(T("join_channel", { title: c.title }))}">${T("join")}</button></div>`).join("")}</div>
+      <button class="btn block" id="joined">${T("join_done")}</button>
+    </div>`;
+    view.querySelectorAll("[data-join]").forEach((b) => (b.onclick = () => { haptic(); openLink(channels[+b.dataset.join].link); }));
+    $("#joined").onclick = async (e) => {
+      const button = e.currentTarget;
+      button.disabled = true;
+      if (await checkJoined()) toast(T("join_not_yet"));
+      button.disabled = false;
+    };
+  }
+  let checking = null;
+  /** Ask the bot again; resolves with true when something is still missing. Starts the app when nothing is. */
+  function checkJoined() {
+    checking ??= (async () => {
+      try {
+        const { join } = await api("/api/me");
+        if (join?.length) { showJoin(join); return true; }
+        if (joining) {
+          joining = false;
+          $("#toast").hidden = true;
+          document.documentElement.classList.remove("must-join");
+          notify("success");
+          await boot();
+        } else render();
+      } catch (e) { if (!e.session) toast(e.message); }
+      return false;
+    })().finally(() => (checking = null));
+    return checking;
+  }
+  // Coming back from a channel: no need to tap the button.
+  document.addEventListener("visibilitychange", () => { if (joining && !document.hidden) checkJoined(); });
 
   // ---- UI helpers ----------------------------------------------------------------
   let toastTimer;
@@ -350,8 +405,10 @@
   }
   $("#lang-btn").addEventListener("click", async () => {
     const next = I18N.lang === "ar" ? "en" : "ar";
-    I18N.set(next); applyStaticTexts(); haptic(); rerender();
+    I18N.set(next); applyStaticTexts(); haptic();
+    if (!joining) rerender();
     try { await api("/api/me/lang", { method: "PUT", body: { lang: next } }); } catch (e) { /* keep local choice */ }
+    if (joining) checkJoined();
   });
 
   // Everyone's own invite link. The bot counts the new people who come through it.
@@ -421,18 +478,21 @@
     openInLibrary(id) { state.tab = "library"; syncTabs(); state.stack = [{ name: "home", params: {} }]; go("album", { id }); },
   });
 
+  tg?.ready(); tg?.expand();
+  openFullscreen();
+  I18N.set(I18N.detect(tg?.initDataUnsafe?.user?.language_code || navigator.language));
+  applyStaticTexts();
+  tg?.BackButton?.onClick(back);
+
+  /** Also runs again once someone has joined the required channels. */
   async function boot() {
-    tg?.ready(); tg?.expand();
-    openFullscreen();
-    I18N.set(I18N.detect(tg?.initDataUnsafe?.user?.language_code || navigator.language));
-    applyStaticTexts();
-    tg?.BackButton?.onClick(back);
     try {
       const me = await api("/api/me");
       state.me = me.user; state.isAdmin = me.is_admin; state.canPlay = !!me.can_play; state.canMessage = !!me.can_message; state.canManage = !!me.can_manage; state.botUsername = me.bot_username;
       $("#invite-btn").hidden = !me.can_invite;
       $("#donate-btn").hidden = !me.can_donate; // the server version has no donations
       if (me.lang) { I18N.set(me.lang); applyStaticTexts(); }
+      if (me.join?.length) return showJoin(me.join);
     } catch (e) {
       if (!e.session) view.innerHTML = `<div class="empty">⚠️ ${esc(e.message)}</div>`;
       return;

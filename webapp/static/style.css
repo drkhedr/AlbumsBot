@@ -98,6 +98,14 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .landing .small { font-size: 13px; }
 a.btn { text-decoration: none; display: block; }
 
+/* required channels */
+.join-list { text-align: start; }
+[dir="ltr"] .join-list .name { text-align: left; } [dir="rtl"] .join-list .name { text-align: right; }
+.join-list .btn { padding: 8px 18px; }
+.must-join .search { justify-content: flex-end; }
+.must-join .search > :not(#lang-btn) { display: none; }
+.must-join .lang-btn { padding-block: 10px; }
+
 /* video of a song */
 .chip { border: 0; border-radius: 999px; padding: 3px 10px; margin-block: 2px; cursor: pointer; font-size: 12px; font-weight: 600; white-space: nowrap;
   color: var(--link); background: color-mix(in srgb, var(--link) 12%, transparent); }

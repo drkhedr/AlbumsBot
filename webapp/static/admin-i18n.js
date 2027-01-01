@@ -78,6 +78,13 @@
       a_insert_name: "Insert the person's name", a_confirm_reset: "Replace your welcome message with the original one?",
       a_backup_on: (v) => `Admins get a backup of the database every ${v.h === 1 ? "hour" : `${v.h} hours`}, without a sound.`,
       a_backup_off: "Automatic backups are turned off.", a_backup_now: "Send me a backup now",
+
+      a_channels: "Required channels", a_channels_row: "Channels people must join", a_channels_none: "None. Everyone can use the bot.", a_channels_n: pl("{n} channel", "{n} channels"),
+      a_channels_help: "People must join all of these before they can use the bot or the app. Admins don't have to.",
+      a_add_channel: "Add a channel", a_channel_admin: "The bot must be an admin of the channel to see who has joined.",
+      a_channel_pick: "Choose from my channels", a_channel_name: "Or, if the bot is already an admin: @username or link",
+      a_channel_asked: "The bot sent a button to your chat. Tap it there to choose the channel. Close the app now?",
+      a_channel_added: "Channel added", a_channel_removed: "Channel removed", a_confirm_remove_channel: "Stop requiring “{title}”? The channel itself isn't changed.",
     },
     ar: {
       manage_album: "إدارة هذا الألبوم",
@@ -156,6 +163,13 @@
       a_insert_name: "إدراج اسم الشخص", a_confirm_reset: "استبدال رسالة الترحيب بالرسالة الأصلية؟",
       a_backup_on: (v) => `تصل المشرفين نسخة من قاعدة البيانات ${plAr("كل ساعة", "كل ساعتين", "كل {n} ساعات", "كل {n} ساعة")({ n: v.h })}، بدون صوت.`,
       a_backup_off: "النسخ الاحتياطي التلقائي متوقف.", a_backup_now: "أرسل لي نسخة الآن",
+
+      a_channels: "القنوات المطلوبة", a_channels_row: "قنوات يجب الانضمام إليها", a_channels_none: "لا توجد قنوات. يمكن للجميع استخدام البوت.", a_channels_n: plAr("قناة واحدة", "قناتان", "{n} قنوات", "{n} قناة"),
+      a_channels_help: "يجب الانضمام إلى كل هذه القنوات قبل استخدام البوت أو التطبيق. لا ينطبق ذلك على المشرفين.",
+      a_add_channel: "إضافة قناة", a_channel_admin: "يجب أن يكون البوت مشرفًا في القناة ليعرف من انضم.",
+      a_channel_pick: "اختيار من قنواتي", a_channel_name: "أو إذا كان البوت مشرفًا فيها بالفعل: المعرّف أو الرابط",
+      a_channel_asked: "أرسل البوت زرًا إلى محادثتك. اضغط عليه هناك لاختيار القناة. هل تريد إغلاق التطبيق الآن؟",
+      a_channel_added: "أُضيفت القناة", a_channel_removed: "أُزيلت القناة", a_confirm_remove_channel: "إلغاء اشتراط الانضمام إلى «{title}»؟ لن تتغير القناة نفسها.",
     },
   });
 })();

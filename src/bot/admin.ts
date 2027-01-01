@@ -8,6 +8,7 @@ import { type Button, type CallbackQuery, type FileInfo, htmlText, type Markup, 
 import { makeSetupKey } from "../web/auth.ts";
 import { askRefund, donationsView, refund, replyToSupport } from "./donate.ts";
 import { campaignCallback, campaignMessage, openCampaigns } from "./growth.ts";
+import { channelCallback, channelMessage, openChannels } from "./join.ts";
 import { openBroadcast, openUsers, peopleCallback, peopleMessage } from "./people.ts";
 import { videoCallback, videoMessage } from "./videos.ts";
 import { answer, fillName, renderAlbum, renderArtist, renderHome, show, START_KEY, startKey, startTemplate, type View } from "./user.ts";
@@ -17,7 +18,7 @@ function menuKb(ctx: Ctx): Markup {
   return kb(
     [btn(t("adm_btn_stats"), adm("stats")), btn(t("adm_btn_donations"), adm("donations"))],
     [btn(t("adm_btn_users"), adm("users", "all")), btn(t("adm_btn_broadcast"), adm("bc"))],
-    [btn(t("adm_btn_campaigns"), adm("campaigns"))],
+    [btn(t("adm_btn_campaigns"), adm("campaigns")), btn(t("adm_btn_channels"), adm("channels"))],
     [btn(t("adm_btn_artist"), adm("add_artist")), btn(t("adm_btn_album"), adm("add_album")), btn(t("adm_btn_songs"), adm("add_songs"))],
     [btn(t("adm_btn_start_en"), adm("start_msg", "en")), btn(t("adm_btn_start_ar"), adm("start_msg", "ar"))],
     [btn(t("adm_btn_backup"), adm("backup")), btn(t("adm_btn_restore"), adm("restore"))],
@@ -122,6 +123,10 @@ export async function adminMessage(ctx: Ctx, m: Message, command: string | null)
       await db.clearStep(uid);
       await openCampaigns(ctx, chat);
       return true;
+    case "channels":
+      await db.clearStep(uid);
+      await openChannels(ctx, chat);
+      return true;
     case "backup":
       await maintenance(ctx).enqueue({ type: "backup", chatId: chat, lang: ctx.lang });
       return true;
@@ -145,6 +150,7 @@ export async function adminMessage(ctx: Ctx, m: Message, command: string | null)
   }
 
   const state = await db.getStep(uid);
+  if (await channelMessage(ctx, m, command, state?.step)) return true;
   if (!state) return false;
   const { step, data } = state;
   const text = m.text && !m.text.startsWith("/") ? m.text.trim() : null;
@@ -343,6 +349,12 @@ export async function adminCallback(ctx: Ctx, cb: CallbackQuery, parts: string[]
     case "campaign_del":
     case "campaign_del_ok":
       notice = await campaignCallback(ctx, cb, action, id, Number(rawPage) || 0);
+      break;
+    case "channels":
+    case "channel_add":
+    case "channel_del":
+    case "channel_del_ok":
+      notice = await channelCallback(ctx, cb, action, id);
       break;
     case "del": {
       const name = kind === "artist" ? (await db.getArtist(id))?.name
