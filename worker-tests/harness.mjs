@@ -18,6 +18,8 @@ export async function startBot(vars = {}) {
   const files = {}; // file_id → bytes for getFile downloads
   const fileRequests = []; // downloads: {path, range}
   const fail = []; // [(call) => ({status, body}) | undefined]
+  const channels = {}; // chat id → {username, title, type, bot: the bot's status there, members: {user id: status}}
+  const findChat = (id) => Object.entries(channels).find(([k, c]) => k === String(id) || (c.username && `@${c.username}` === id));
   let webhook = "";
   let allowed;
   let menu = { type: "commands" };
@@ -47,6 +49,17 @@ export async function startBot(vars = {}) {
     for (const f of fail) {
       const r = f(call);
       if (r) return Response.json({ ok: false, ...r.body }, { status: r.status });
+    }
+    const refuse = (description) => Response.json({ ok: false, description: `Bad Request: ${description}` }, { status: 400 });
+    if (["getChat", "getChatMember", "createChatInviteLink"].includes(call.method)) {
+      const [id, c] = findChat(call.chat_id) ?? [];
+      if (!c) return refuse("chat not found");
+      if (call.method === "getChat") return Response.json({ ok: true, result: { id: Number(id), type: c.type ?? "channel", title: c.title, username: c.username } });
+      const admin = (c.bot ?? "administrator") === "administrator";
+      if (call.method === "createChatInviteLink") return admin && !c.noInvite ? Response.json({ ok: true, result: { invite_link: `https://t.me/+inv${next++}` } }) : refuse("not enough rights");
+      if (!admin) return refuse("member list is inaccessible");
+      const status = call.user_id === Number(TOKEN.split(":")[0]) ? "administrator" : c.members?.[call.user_id] ?? "left";
+      return Response.json({ ok: true, result: typeof status === "string" ? { status } : status });
     }
     const n = next++;
     const message = { message_id: n, chat: { id: Number(call.chat_id), type: "private" } };
@@ -89,7 +102,7 @@ export async function startBot(vars = {}) {
   }));
 
   const bot = {
-    mf, calls, files, fileRequests, fail,
+    mf, calls, files, fileRequests, fail, channels,
     ranges: false, // whether Telegram's file server answers Range requests
     menu: () => menu,
     setMenu(text, url) { menu = { type: "web_app", text, web_app: { url } }; },

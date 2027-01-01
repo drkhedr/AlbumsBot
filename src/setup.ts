@@ -86,7 +86,7 @@ async function setMenuButton(ctx: Ctx, origin: string): Promise<void> {
 
 const COMMANDS = ["start", "search", "invite", "donate", "language", "help", "paysupport"] as const;
 /** They show or change private things, so they only work in an admin's private chat with the bot. */
-export const ADMIN_ONLY = ["admin", "stats", "users", "broadcast", "campaigns", "backup", "restore", "setup", "cancel"] as const;
+export const ADMIN_ONLY = ["admin", "stats", "users", "broadcast", "campaigns", "channels", "backup", "restore", "setup", "cancel"] as const;
 const ADMIN_COMMANDS = [...COMMANDS, ...ADMIN_ONLY] as const;
 /** State key: the commands and admins the menus were last made for. */
 const COMMANDS_SET = "commands_set";

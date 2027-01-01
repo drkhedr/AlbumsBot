@@ -1201,6 +1201,8 @@
       <button type="button" class="chip" data-a="name">${T("a_insert_name")}</button>
       <div class="chat"></div>
       <div class="pair"><button class="btn" data-a="save">${T("save")}</button><button class="btn ghost" data-a="reset">${T("reset_default")}</button></div>
+      ${st.channels === undefined ? "" : `<h2>${T("a_channels")}</h2><button class="line solo" data-a="channels"><span class="grow"><span class="name">${T("a_channels_row")}</span>
+        <span class="hint">${st.channels ? T("a_channels_n", { n: st.channels }) : T("a_channels_none")}</span></span><span class="go">${ICON.chevron}</span></button>`}
       <h2>${T("backups")}</h2><div class="panel"><p>${st.backup_interval_hours > 0 ? T("a_backup_on", { h: st.backup_interval_hours }) : T("a_backup_off")}</p>
         <p class="hint">${T("last_backup", { t: st.last_backup_at ? esc(dateTime(new Date(st.last_backup_at * 1000))) : T("never") })}</p>
         <button class="btn ghost block" data-a="backup">${T("a_backup_now")}</button></div>`;
@@ -1223,14 +1225,46 @@
     };
     on(el, {
       lang: (b) => { startLang = b.dataset.v; top().y = window.scrollY; render(); },
-      name: () => insert(area, "{name}"),
+      name: () => insert(area, "{name}"), channels: () => go("channels"),
       save: () => save(area.value),
       reset: async () => { if (await confirmBox(T("a_confirm_reset"))) await save(""); },
       backup: async (b) => { b.disabled = true; try { await change("/api/admin/backup", "POST"); toast(T("backup_sent")); render(); } catch (e) { b.disabled = false; throw e; } },
     });
   }
 
-  const SCREENS = { overview, growth, campaign, donations, music, artist, album, people, person, broadcast, settings };
+  // ---- required channels ---------------------------------------------------------------
+  async function channels(el) {
+    const list = (await get("/api/admin/channels")).channels;
+    el.innerHTML = `${header(T("a_channels"))}<p class="hint">${T("a_channels_help")}</p>
+      ${list.length ? `<div class="rows">${list.map((c) => `<div class="line"><span class="grow"><span class="name" dir="auto">${esc(c.title)}</span>
+        ${c.problem ? `<span class="problem">${esc(c.problem)}</span>` : `<span class="hint"><bdi dir="ltr">${esc(c.link.replace("https://", ""))}</bdi></span>`}</span>
+        <button class="text-btn danger" data-a="remove" data-id="${c.id}" aria-label="${esc(`${T("a_remove")}: ${c.title}`)}">${T("a_remove")}</button></div>`).join("")}</div>`
+        : `<div class="empty">${T("a_channels_none")}</div>`}
+      <button class="btn block" data-a="add">${ICON.plus}${T("a_add_channel")}</button>`;
+    on(el, {
+      back,
+      add: async () => {
+        const c = await sheet({ title: T("a_add_channel"), ok: T("a_add_channel"),
+          html: `<p class="hint">${T("a_channel_admin")}</p><button type="button" class="btn ghost block" data-a="pick">${T("a_channel_pick")}</button>
+            ${field(T("a_channel_name"), '<input name="channel" required maxlength="200" dir="ltr" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="@channel">')}`,
+          acts: { pick: async (x, d) => {
+            await change("/api/admin/channels/ask", "POST");
+            d.close();
+            if (await confirmBox(T("a_channel_asked"))) tg?.close?.();
+          } },
+          submit: (fd) => change("/api/admin/channels", "POST", { channel: fd.get("channel") }) });
+        if (c) { notify("success"); toast(T("a_channel_added")); render(); }
+      },
+      remove: async (b) => {
+        const c = list.find((x) => x.id === +b.dataset.id);
+        if (!(await confirmBox(T("a_confirm_remove_channel", { title: c.title })))) return;
+        await change(`/api/admin/channels/${c.id}`, "DELETE");
+        toast(T("a_channel_removed")); render();
+      },
+    });
+  }
+
+  const SCREENS = { overview, growth, campaign, donations, music, artist, album, people, person, broadcast, settings, channels };
 
   window.Admin = {
     init(shared) { app = shared; ({ api, esc, toast, haptic, notify, confirmBox } = shared); },

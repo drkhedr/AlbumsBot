@@ -26,6 +26,7 @@ Admins get a panel, in chat (`/admin`) and in the Mini App (Admin tab), to see u
 | Admin: broadcast to all users (Cloudflare version) | ✅ `/broadcast`, any kind of message | ✅ 📣 Broadcast, text |
 | Invite links: everyone has their own (Cloudflare version) | ✅ `/invite` | ✅ 👥 button |
 | Admin: campaign links with results (Cloudflare version) | ✅ `/campaigns` | ✅ Campaigns and invites |
+| Admin: channels people must join first (Cloudflare version) | ✅ `/channels` | ✅ ⚙️ Settings |
 | Admin: add artist / album / songs | ✅ guided steps, send or forward audio files | ✅ forms, multi-file upload |
 | Admin: add videos to songs (Cloudflare version) | ✅ 🎬 Videos in the album, send a link or a video | |
 | Admin: edit / delete | ✅ 🗑 buttons while browsing | ✅ edit and delete |
@@ -117,6 +118,16 @@ Until then a large song offers to be sent to the chat instead.
 - **Broadcasts:** send `/broadcast`, then the message: text, a picture, a video, a file… You get a preview and choose everyone, or only the users who see the bot in Arabic or English. Nothing goes out before that. Audio files are protected like songs (`PROTECT_CONTENT`).
 - Delivery runs in the background at up to 25 messages a second, below Telegram's limit of about 30, and reports progress and the result in your chat. **⏹ Stop** ends it early. Nobody gets a broadcast twice; if Cloudflare interrupts it at the wrong moment, one user may be skipped.
 - **Placeholders:** write these in a broadcast's text or caption, and everyone gets their own details in their place: `{name}`, `{full_name}`, `{username}`, `{joined}` (the day they joined), `{songs}` (songs received), `{invited}` (people they invited) and `{invite_link}`. The preview shows your own details.
+
+### Required channels
+
+- Choose up to 10 channels that people must join before they can use the bot or the app: `/channels`, or **Settings → Channels people must join** in the app. With none in the list, everyone can use the bot.
+- **Adding one:** tap **Choose a channel** in the chat; Telegram adds the bot to it as an admin. For a public channel where the bot is already an admin, its @username or link is enough. The bot needs to be an admin to see who has joined, and **Invite users via link** to make a link to a private channel.
+- People who haven't joined see the channels with join buttons. After joining they go on to the song or album they came for, and invite and campaign links still count.
+- Someone who leaves a channel is noticed within 10 minutes. Songs already opened in the app can play until their link expires (6 hours at most).
+- Admins don't have to join. Payments, `/paysupport`, `/terms` and `/language` always work.
+- If the bot can't check a channel any more, for example because it's no longer an admin there, that channel isn't required until it's fixed, and admins get a message (once a day at most).
+- The list is one of the settings in a backup, so restoring a backup also brings back its list.
 
 ### Invites and campaigns
 

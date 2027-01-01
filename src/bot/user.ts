@@ -5,6 +5,7 @@ import type { Db } from "../db.ts";
 import { sendSongs, sendVideo } from "../delivery.ts";
 import { detect, esc, isLang, type Lang, translator } from "../i18n.ts";
 import { invite } from "./growth.ts";
+import { joinView, missingChannels } from "./join.ts";
 import { donate, paySupport, sendInvoice, supportMessage, parseStars } from "./donate.ts";
 import { albumsKb, artistsKb, btn, getSong, kb, nav, parsePayload, songsKb, webappButton } from "../keyboards.ts";
 import { type CallbackQuery, type Markup, type Message, TelegramError } from "../telegram.ts";
@@ -90,15 +91,27 @@ async function openLink(ctx: Ctx, m: Message, kind: string, id: number): Promise
   await ctx.tg.message(m.chat.id, ...view);
 }
 
-/** Someone's invite link (ref_…) or a campaign's (c_…). Only counted in the private chat, where links lead. */
-async function arrive(ctx: Ctx, m: Message, kind: string, code: string): Promise<void> {
-  if (m.chat.type !== "private") return start(ctx, m);
+/**
+ * Count someone's invite link (ref_…) or a campaign's (c_…), only in the private chat, where links lead.
+ * Returns what a start link opens: album_3, donate… or "" for the welcome message.
+ */
+export async function arrive(ctx: Ctx, m: Message, args: string): Promise<string> {
+  const [, kind, code] = /^(ref|c)_([\w-]{1,60})$/.exec(args.trim()) ?? [];
+  if (!kind) return args.trim();
+  if (m.chat.type !== "private") return "";
   if (kind === "ref") await ctx.db.addReferral(m.from!.id, code);
   else {
     const c = await ctx.db.visitCampaign(m.from!.id, code);
-    if (c?.album_id && (await ctx.db.getAlbum(c.album_id))) return openLink(ctx, m, "album", c.album_id);
+    if (c?.album_id && (await ctx.db.getAlbum(c.album_id))) return `album_${c.album_id}`;
   }
-  return start(ctx, m);
+  return "";
+}
+
+/** Open what arrive() returned. */
+export async function openStart(ctx: Ctx, m: Message, target: string): Promise<void> {
+  if (target === "donate") return donate(ctx, m.chat.id);
+  const link = parsePayload(target);
+  return link ? openLink(ctx, m, ...link) : start(ctx, m);
 }
 
 async function search(ctx: Ctx, m: Message, query: string): Promise<void> {
@@ -119,13 +132,8 @@ async function search(ctx: Ctx, m: Message, query: string): Promise<void> {
 export async function userMessage(ctx: Ctx, m: Message, command: string | null, args: string): Promise<void> {
   if (await supportMessage(ctx, m, command)) return;
   switch (command) {
-    case "start": {
-      if (args.trim() === "donate") return donate(ctx, m.chat.id);
-      const [, kind, code] = /^(ref|c)_([\w-]{1,60})$/.exec(args.trim()) ?? [];
-      if (kind) return arrive(ctx, m, kind, code);
-      const link = parsePayload(args);
-      return link ? openLink(ctx, m, ...link) : start(ctx, m);
-    }
+    case "start":
+      return openStart(ctx, m, await arrive(ctx, m, args));
     case "help":
       return void (await ctx.tg.message(m.chat.id, ctx.t("help") + (isAdmin(ctx.cfg, m.from!.id) ? ctx.t("help_admin") : "")));
     case "language":
@@ -221,7 +229,9 @@ export async function userCallback(ctx: Ctx, cb: CallbackQuery, parts: string[])
       const next = withLang(ctx, detect(cb.from.language_code, choice));
       await show(next, cb, [next.t(choice ? "lang_set" : "lang_set_auto"), kb()]);
       await answer(next, cb);
-      return void (await next.tg.message(cb.message?.chat.id ?? uid, ...(await renderHome(next, uid))));
+      // The language can be changed before joining the required channels, but nothing more.
+      const missing = isAdmin(ctx.cfg, uid) ? [] : await missingChannels(next, uid);
+      return void (await next.tg.message(cb.message?.chat.id ?? uid, ...(missing.length ? joinView(next, missing) : await renderHome(next, uid))));
     }
     default:
       await answer(ctx, cb); // the page counter ("noop") and buttons from unknown versions

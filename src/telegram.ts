@@ -25,7 +25,10 @@ export interface Message {
   successful_payment?: Payment;
   refunded_payment?: Payment;
   media_group_id?: string;
+  /** The channel an admin chose with a request_chat button. */
+  chat_shared?: { request_id: number; chat_id: number };
 }
+export interface ChatMember { status: string; is_member?: boolean }
 export interface CallbackQuery { id: string; from: User; data?: string; message?: Message }
 export interface Update { update_id: number; message?: Message; callback_query?: CallbackQuery; pre_checkout_query?: PreCheckoutQuery }
 export interface Button { text: string; callback_data?: string; url?: string; web_app?: { url: string } }
