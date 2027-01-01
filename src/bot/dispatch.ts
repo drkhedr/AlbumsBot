@@ -6,12 +6,13 @@ import { ADMIN_ONLY } from "../setup.ts";
 import { TelegramError, type Update } from "../telegram.ts";
 import { adminCallback, adminMessage } from "./admin.ts";
 import { checkPayment, paymentHelp, recordPayment, thank } from "./donate.ts";
-import { holdCallback, holdMessage } from "./join.ts";
+import { holdCallback, holdMessage, memberChanged } from "./join.ts";
 import { answer, userCallback, userMessage } from "./user.ts";
 
 export async function handleUpdate(base: Ctx, update: Update): Promise<void> {
   const { message: m, callback_query: cb, pre_checkout_query: pay } = update;
   if (pay) return checkPayment(base, pay);
+  if (update.chat_member) return memberChanged(base, update.chat_member);
   const payment = m?.successful_payment || m?.refunded_payment;
   // Outside the try below: when a payment can't be saved, Telegram has to send it again.
   const stars = payment ? await recordPayment(base, m) : null;

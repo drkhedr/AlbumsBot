@@ -84,6 +84,37 @@ test("buttons, searches and every API route wait; admins don't", async () => {
   assert.equal((await bot.api(USER + 2, "/api/artists")).status, 200);
 });
 
+test("leaving a channel takes effect at once, also for songs already opened in the app", async () => {
+  await add(NEWS);
+  join(USER, NEWS);
+  bot.files.file1 = Buffer.from("x".repeat(100));
+  const song = (await (await bot.api(USER, "/api/albums/1")).json()).songs[0];
+  assert.equal((await bot.fetch(song.play_url)).status, 200);
+  const changed = (status, chat = NEWS) => bot.update({ chat_member: { chat: { id: chat, type: "channel" }, from: { id: USER },
+    old_chat_member: { status: "member", user: { id: USER } }, new_chat_member: { status, user: { id: USER } } } });
+  const before = checks();
+  await changed("member");
+  assert.equal((await bot.fetch(song.play_url)).status, 200);
+  assert.equal(checks(), before); // still remembered
+  const messages = bot.of("sendMessage").length;
+  bot.channels[NEWS].members[USER] = "left";
+  assert.equal((await changed("left")).status, 200);
+  assert.equal(bot.of("sendMessage").length, messages);
+  const r = await bot.fetch(song.play_url);
+  assert.deepEqual([r.status, (await r.json()).code], [403, "join"]);
+  assert.equal((await bot.api(USER, "/api/artists")).status, 403);
+  await bot.tap(USER, "song:1");
+  assert.ok(held(last()));
+  assert.equal(bot.of("sendAudio").length, 0);
+
+  // A report that never came: noticed after a minute.
+  join(USER, NEWS);
+  assert.equal((await bot.api(USER, "/api/artists")).status, 200);
+  bot.channels[NEWS].members[USER] = "left";
+  await bot.sql("UPDATE join_checks SET checked_at = checked_at - 61");
+  assert.equal((await bot.api(USER, "/api/artists")).status, 403);
+});
+
 test("member, restricted and banned", async () => {
   await add(NEWS);
   const members = bot.channels[NEWS].members;
